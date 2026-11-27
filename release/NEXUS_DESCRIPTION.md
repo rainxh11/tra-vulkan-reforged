@@ -38,6 +38,14 @@ The archive also contains **4,182 Ogg Opus audio assets**. The custom I/O layer 
 
 The executable's Bink video calls are patched to no-op stubs and the **`binkw32.dll` dependency is removed**. Bink movie playback is disabled, so the original Bink intro/movie sequences are skipped. The release does not require the Bink DLL or loose `.bik` movie files. Audio repacking is handled separately through the Opus-backed archive.
 
+### Downloads and mirrors
+
+- [Nexus Mods — Data Only download](https://www.nexusmods.com/games/tombraideranniversary/mods/154): contains only `bigfile.trazst`.
+- [Latest GitHub binaries](https://github.com/rainxh11/tra-vulkan-reforged/releases/latest): the current runtime EXE/DLL package, configuration files, documentation, and licenses.
+- [Google Drive mirror — data and binaries](https://drive.google.com/drive/u/0/folders/1827STpR9Hb6oOsHymnQJcbq3Exr3N-uo): an alternative download location for both packages.
+
+**Google Drive binaries may be outdated.** After downloading from Drive, install the latest Binaries ZIP from the GitHub release over the same game folder. Close the game first and preserve your existing `user_data` saves and customized configuration files when updating.
+
 ### Installation instructions
 
 The Nexus **Data Only** ZIP contains exactly one file: **`bigfile.trazst`**. It contains no EXE, DLL, configuration, license, or text files. The matching GitHub Binaries ZIP (or your own build output) supplies the executables, DLLs, a **`license/`** folder, README/version/release notes, descriptions, and **`user_data/`** with clean default configuration files. Install the matching native binaries separately using either option below. Close the game before updating and preserve existing saves and settings in `user_data`.
@@ -57,7 +65,7 @@ The Nexus **Data Only** ZIP contains exactly one file: **`bigfile.trazst`**. It 
 4. Run `build.cmd "C:\Games\Tomb Raider Anniversary\tra.exe"`, supplying the supported unmodified original game executable. The build compiles the native DLLs, setup launcher, and x64 GI worker, and patches your original `tra.exe`; it is not a full game source recompilation.
 5. Extract the resulting `dist/Vulkan-Reforged-1.2-Binaries.zip` into the folder containing the Nexus data files, then run `setup_launcher.exe` followed by `tra.exe`.
 
-Restart the game after changing Advanced settings. When updating an existing installation, keep your current `user_data` files; the GitHub binaries ZIP contains clean default configuration files but no personal saves, profiles, or `settings.toml`. The repository and release links become available once the owner uploads the repository and publishes its release.
+Restart the game after changing Advanced settings. When updating an existing installation, keep your current `user_data` files; the GitHub binaries ZIP contains clean default configuration files but no personal saves, profiles, or `settings.toml`.
 
 The packaged defaults enable experimental path tracing, denoising, and FidelityFX GI, with a 25% ray-grid resolution and no diagnostic overlay. Lara's additional 8× runtime refinement and world tessellation are optional and disabled in the clean configuration. Enable Lara refinement in Advanced → Geometry. To use world tessellation, disable path-traced lighting in Advanced → Tweaks, then enable tessellation in Geometry. The initial tessellation level is 4 with relief 35.
 

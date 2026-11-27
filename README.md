@@ -2,6 +2,8 @@
 
 Source repository for the portable native components and modified Vulkan renderer.
 
+- [Nexus Mods — Data Only archive](https://www.nexusmods.com/games/tombraideranniversary/mods/154)
+- [Google Drive mirror — data and binaries](https://drive.google.com/drive/u/0/folders/1827STpR9Hb6oOsHymnQJcbq3Exr3N-uo)
 - [Download prebuilt EXEs and DLLs](https://github.com/rainxh11/tra-vulkan-reforged/releases/latest)
 - [Build it yourself](BUILDING.md)
 
@@ -42,3 +44,6 @@ Original project code and documentation use the [MIT License](LICENSE.md).
 [Licensing scope](LICENSING.md) explains the third-party and game/artwork
 boundaries. Dependencies retain their upstream licenses; see
 [DEPENDENCIES.md](DEPENDENCIES.md) and the notices under `license/`.
+
+Google Drive binaries may be outdated. Update them with the latest GitHub
+Binaries ZIP before playing, preserving existing saves and customized configs.

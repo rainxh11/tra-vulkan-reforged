@@ -17,3 +17,8 @@ Restart after changing Advanced settings. The game reads bigfile.trazst directly
 
 100 manual save slots per profile; original PC save/profile formats preserved.
 See NEXUS_DESCRIPTION.md or NEXUS_DESCRIPTION.rtf for features and limitations.
+
+Nexus Mods (data only): https://www.nexusmods.com/games/tombraideranniversary/mods/154
+Google Drive (data and binaries): https://drive.google.com/drive/u/0/folders/1827STpR9Hb6oOsHymnQJcbq3Exr3N-uo
+Drive binaries may be outdated. Update with the latest GitHub Binaries ZIP
+before playing. Close the game and preserve saves and customized configs.
