@@ -1,0 +1,154 @@
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -90,6 +90,7 @@
+   'dxvk_tra_smaa.cpp',
+   'dxvk_tra_ao.cpp',
+   'dxvk_tra_radeon.cpp',
++  'dxvk_tra_gi_worker.cpp',
+   'dxvk_unbound.cpp',
+   'dxvk_util.cpp',
+ 
+--- a/src/dxvk/dxvk_cmdlist.h
++++ b/src/dxvk/dxvk_cmdlist.h
+@@ -413,6 +413,12 @@
+      * \param [in] fence Fence to signal
+      * \param [in] value Value to signal to
+      */
++    void waitExternalFence(Rc<DxvkFence> fence, uint64_t value) {
++      // An external queue ownership acquire still needs the GPU dependency
++      // when the timeline value has already completed on the CPU.
++      m_waitSemaphores.emplace_back(std::move(fence), value);
++    }
++
+     void signalFence(Rc<DxvkFence> fence, uint64_t value) {
+       m_signalSemaphores.emplace_back(std::move(fence), value);
+     }
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -223,7 +223,7 @@
+     std::array<Rc<DxvkImageView>, 2> m_traAoViews;
+     std::array<VkPipeline, 12> m_traAoPipelines = {};
+     Rc<TraRadeon> m_traRadeon;
+-    bool m_traRadeonUnavailable = false, m_traRadeonReported = false;
++    bool m_traRadeonUnavailable = false, m_traRadeonReported = false, m_traGiShown = false;
+     const DxvkPipelineLayout* m_traAoLayout = nullptr;
+ 
+     Rc<DxvkImageView> performTraAo(const Rc<DxvkCommandList>& ctx, const Rc<DxvkImageView>& source,
+--- a/src/dxvk/dxvk_tra_ao.cpp
++++ b/src/dxvk/dxvk_tra_ao.cpp
+@@ -31,7 +31,7 @@
+       const VkExtent2D grid{(full.width + step - 1) / step, (full.height + step - 1) / step};
+       try {
+         if (!m_traRadeon || !m_traRadeon->matches(rayFrame.mesh, grid, pathTrace))
+-          m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid, {full.width, full.height}, pathTrace);
++          m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid, {full.width, full.height}, pathTrace, rayFrame.sceneFromClip);
+         useRadeon = m_traRadeon->dispatch(ctx, depth, source, params);
+         if (!useRadeon) {
+           m_traRadeonUnavailable = true;
+@@ -57,16 +57,25 @@
+       m_traRadeon = nullptr;
+     }
+     const bool usePath = useRadeon && pathTrace;
++    auto fidelityFxGi = usePath ? m_traRadeon->fidelityFxGi(rayFrame.sceneFromClip) : Rc<DxvkBuffer>();
++    params.pathPass = fidelityFxGi ? 1u : 0u;
++    if (fidelityFxGi && !m_traGiShown) {
++      Logger::info(str::format("TRA GI: compositing FidelityFX diffuse and specular lighting at ",
++        full.width, "x", full.height));
++      m_traGiShown = true;
++    }
+     if (pathTrace && !usePath)
+       params.diagnostic = 2;
+     const auto algorithm = usePath ? 6u : useRadeon ? 5u : useRays ? 4u : mode == "cacao" ? 1u :
+       mode == "assao" ? 2u : mode == "gtao" ? 3u : 0u;
+ 
+     if (!m_traAoLayout) {
+-      const std::array<DxvkDescriptorSetLayoutBinding, 8> descriptors = {{
++      const std::array<DxvkDescriptorSetLayoutBinding, 10> descriptors = {{
+         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
++        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
++        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+@@ -143,18 +152,20 @@
+       ctx->cmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+ 
+       const std::array<Rc<DxvkImageView>, 3> views = {source, depth, pass ? m_traAoViews[0] : depth};
+-      std::array<DxvkDescriptorWrite, views.size() + 5> descriptors = {};
++      std::array<DxvkDescriptorWrite, views.size() + 7> descriptors = {};
+       for (size_t i = 0; i < views.size(); i++) {
+         descriptors[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+         descriptors[i].descriptor = views[i]->getDescriptor();
+         ctx->track(views[i]->image(), DxvkAccess::Read);
+       }
+-      const std::array<Rc<DxvkBuffer>, 5> buffers = {
++      const std::array<Rc<DxvkBuffer>, 7> buffers = {
+         useRays && !useRadeon ? rayFrame.hierarchy : nullptr,
+         usePath ? m_traRadeon->filteredLight() : useRadeon ? m_traRadeon->rays() : nullptr,
+         useRadeon && !usePath ? m_traRadeon->hits() : nullptr,
+         useRadeon && !usePath ? rayFrame.mesh->vertices : nullptr,
+-        useRadeon && !usePath ? rayFrame.mesh->indices : nullptr
++        useRadeon && !usePath ? rayFrame.mesh->indices : nullptr,
++        pass ? fidelityFxGi : Rc<DxvkBuffer>(),
++        pass && fidelityFxGi ? m_traRadeon->pathSamples() : Rc<DxvkBuffer>()
+       };
+       for (size_t i = 0; i < buffers.size(); i++) {
+         auto& descriptor = descriptors[views.size() + i];
+--- a/src/dxvk/dxvk_fence.cpp
++++ b/src/dxvk/dxvk_fence.cpp
+@@ -57,7 +57,8 @@
+       }
+     }
+ 
+-    if (info.sharedType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_FLAG_BITS_MAX_ENUM)
++    if (info.sharedType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_FLAG_BITS_MAX_ENUM
++     && info.sharedType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT)
+       initKmtHandles();
+   }
+ 
+--- a/src/dxvk/shaders/dxvk_tra_ao.frag
++++ b/src/dxvk/shaders/dxvk_tra_ao.frag
+@@ -16,6 +16,7 @@
+   mat4 sceneFromClip;
+   int rayStep;
+   int rayDiagnostic;
++  uint useFidelityFxGi;
+ };
+ layout(location = 0) out vec4 color;
+ #include "tra_ao_disk.glsl"
+@@ -44,6 +45,12 @@
+ layout(set = 0, binding = 4, std430) readonly buffer FilteredPathLight {
+   TraPathHistory pathLight[];
+ };
++layout(set = 0, binding = 8, std430) readonly buffer LiveGi { uint giWords[]; };
++layout(set = 0, binding = 9, std430) readonly buffer RawPath { TraPathState pathSamples[]; };
++
++vec3 readGi(uint offset) {
++  return vec3(unpackHalf2x16(giWords[offset]), unpackHalf2x16(giWords[offset + 1u]).x);
++}
+ 
+ bool sampleDelta(ivec2 pixel, vec3 origin, out vec3 delta) {
+   if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size)))
+@@ -242,6 +249,20 @@
+     if (weights > 0.01) {
+       vec3 albedo = linearColor ? color.rgb : color.rgb * color.rgb;
+       vec3 result = albedo * pathRadiance / weights;
++      if (useFidelityFxGi != 0u) {
++        const uint count = uint(size.x * size.y);
++        uint pixelIndex = uint(pixel.y * size.x + pixel.x);
++        vec3 diffuse = readGi(2u * pixelIndex);
++        vec3 specular = readGi(2u * (pixelIndex + count));
++        ivec2 cell = pixel / rayStep;
++        int gridWidth = (size.x + rayStep - 1) / rayStep;
++        TraPathState hit = pathSamples[cell.y * gridWidth + cell.x];
++        if (hit.world.w > 0.0 && !any(isnan(diffuse)) && !any(isinf(diffuse)) &&
++            !any(isnan(specular)) && !any(isinf(specular))) {
++          vec3 sunlight = vec3(1.15, 1.08, 0.94) * hit.radiance.w;
++          result = albedo * (sunlight + max(diffuse, vec3(0))) + max(specular, vec3(0)) * 0.04;
++        }
++      }
+       color.rgb = linearColor ? result : sqrt(max(result, vec3(0.0)));
+     }
+   } else if (algorithm >= 4) {

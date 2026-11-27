@@ -1,0 +1,11 @@
+--- a/src/dxvk/dxvk_cmdlist.cpp
++++ b/src/dxvk/dxvk_cmdlist.cpp
+@@ -688,7 +688,7 @@
+             auto& write = writes[writeCount];
+             write.sType = VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT;
+             write.type = info.descriptorType;
+-            write.data.pAddressRange = &bufferRange;
++            write.data.pAddressRange = info.buffer.gpuAddress ? &bufferRange : nullptr;
+ 
+             writeCount += 1u;
+           } break;

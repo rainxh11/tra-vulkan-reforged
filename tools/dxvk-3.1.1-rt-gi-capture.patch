@@ -1,0 +1,21 @@
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -16,6 +16,7 @@
+   'shaders/dxvk_tra_raygen.comp',
+   'shaders/dxvk_tra_path.comp',
+   'shaders/dxvk_tra_denoise.comp',
++  'shaders/dxvk_tra_gi_capture.comp',
+ 
+   'hud/shaders/hud_chunk_frag_background.frag',
+   'hud/shaders/hud_chunk_frag_visualize.frag',
+--- a/src/dxvk/dxvk_tra_ao.cpp
++++ b/src/dxvk/dxvk_tra_ao.cpp
+@@ -31,7 +31,7 @@
+       const VkExtent2D grid{(full.width + step - 1) / step, (full.height + step - 1) / step};
+       try {
+         if (!m_traRadeon || !m_traRadeon->matches(rayFrame.mesh, grid, pathTrace))
+-          m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid, pathTrace);
++          m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid, {full.width, full.height}, pathTrace);
+         useRadeon = m_traRadeon->dispatch(ctx, depth, source, params);
+         if (!useRadeon) {
+           m_traRadeonUnavailable = true;

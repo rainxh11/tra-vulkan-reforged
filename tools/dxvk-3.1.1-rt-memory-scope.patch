@@ -1,0 +1,10 @@
+--- a/src/dxvk/dxvk_device_info.cpp
++++ b/src/dxvk/dxvk_device_info.cpp
+@@ -902,6 +902,7 @@
+       ENABLE_FEATURE(vk12, timelineSemaphore, true),
+       ENABLE_FEATURE(vk12, uniformBufferStandardLayout, true),
+       ENABLE_FEATURE(vk12, vulkanMemoryModel, true),
++      ENABLE_FEATURE(vk12, vulkanMemoryModelDeviceScope, false),
+ 
+       ENABLE_FEATURE(vk13, inlineUniformBlock, true),
+       ENABLE_FEATURE(vk13, computeFullSubgroups, true),

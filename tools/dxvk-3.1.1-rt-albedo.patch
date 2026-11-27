@@ -1,0 +1,97 @@
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1028,7 +1028,7 @@
+ 
+     uint32_t GetInstanceCount() const;
+ 
+-    void PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs);
++    void PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs, bool traRtAlbedo = false);
+ 
+     bool DrawTraWorld(const VkDrawIndexedIndirectCommand& draw);
+ 
+@@ -1055,6 +1055,8 @@
+     TraRtScene m_traRtScene;
+     TraRtFrame m_traRtFrame;
+     void AuditTraRtMaterial(uintptr_t caller);
++    bool UseTraRtAlbedo();
++    bool m_traRtAlbedo = false, m_traRtAlbedoReported = false;
+     void CaptureTraRtDraw(const VkDrawIndexedIndirectCommand& draw);
+     void FinishTraRtFrame();
+ 
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3096,8 +3096,6 @@
+     UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
+       BaseVertexIndex, &dynamicSysmemVBOs, &dynamicSysmemIBO);
+ 
+-    PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO);
+-
+     // The TRA archive tags the UVs of Lara's meshes. This is the game's
+     // immediate-mode draw site for its CPU-skinned, lit vertices.
+     static const auto gameModule = [] {
+@@ -3107,6 +3105,12 @@
+         return uintptr_t(0);
+       return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+     }();
++    const bool traWorldDraw = gameModule &&
++      reinterpret_cast<uintptr_t>(_ReturnAddress()) == gameModule + 0xbe80 && PrimitiveType == D3DPT_TRIANGLELIST;
++    const bool traGameplay = gameModule && *reinterpret_cast<const uint32_t*>(gameModule + 0x438838) == 1u;
++    PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO,
++      traWorldDraw && traGameplay && UseTraRtAlbedo());
++
+     const auto& stream = m_state.vertexBuffers[0];
+     if (gameModule && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gameModule + 0x174ce &&
+         PrimitiveType == D3DPT_TRIANGLELIST && !BaseVertexIndex && !MinVertexIndex &&
+@@ -3191,13 +3195,12 @@
+     draw.vertexOffset = BaseVertexIndex;
+ 
+     static const bool auditMaterials = env::getEnvVar("TRA_RT_AUDIT_MATERIALS") == "1";
+-    if (auditMaterials && gameModule && *reinterpret_cast<const uint32_t*>(gameModule + 0x438838) == 1u)
++    if (auditMaterials && traGameplay)
+       AuditTraRtMaterial(reinterpret_cast<uintptr_t>(_ReturnAddress()) - gameModule);
+ 
+-    if (gameModule && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gameModule + 0xbe80 &&
+-        PrimitiveType == D3DPT_TRIANGLELIST) {
++    if (traWorldDraw) {
+       CaptureTraAoDepth();
+-      if (*reinterpret_cast<const uint32_t*>(gameModule + 0x438838) == 1u)
++      if (traGameplay)
+         CaptureTraRtDraw(draw);
+       if (DrawTraWorld(draw))
+         return D3D_OK;
+@@ -6715,7 +6718,7 @@
+ 
+     auto& rs = m_state.renderStates;
+ 
+-    bool fogEnabled = bool(rs[D3DRS_FOGENABLE]);
++    bool fogEnabled = bool(rs[D3DRS_FOGENABLE]) && !m_traRtAlbedo;
+     bool fogUseZ = false;
+ 
+     if (fogEnabled && !UseProgrammableVS()) {
+@@ -7465,7 +7468,11 @@
+   }
+ 
+ 
+-  void D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO) {
++  void D3D9DeviceEx::PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBO, bool traRtAlbedo) {
++    if (m_traRtAlbedo != traRtAlbedo) {
++      m_traRtAlbedo = traRtAlbedo;
++      m_dirty.set(D3D9DeviceDirtyFlag::FFPixelShader, D3D9DeviceDirtyFlag::Fog);
++    }
+     // Need to update texture masks for FFPS early so that we properly track hazards
+     if (unlikely(!UseProgrammablePS()) && m_dirty.test(D3D9DeviceDirtyFlag::FFPixelShader))
+       UpdateFixedFunctionPS();
+@@ -8525,6 +8532,13 @@
+         alphaArg0 = 0u;
+         alphaArg1 = D3DTA_DIFFUSE;
+         alphaArg2 = 0u;
++      }
++
++      if (m_traRtAlbedo && i == 0u) {
++        colorOp = D3DTOP_SELECTARG1;
++        colorArg0 = 0u;
++        colorArg1 = D3DTA_TEXTURE;
++        colorArg2 = 0u;
+       }
+ 
+       // Discard color if we can. We will generally have to preserve alpha for alpha

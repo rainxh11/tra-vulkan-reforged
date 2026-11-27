@@ -1,0 +1,77 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Parameters {
+  mat4 previousClipFromScene;
+  ivec2 extent;
+  ivec2 grid;
+  int stepSize;
+  uint useHistory;
+  uint enabled;
+};
+
+#include "tra_rt_path_data.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer Paths { TraPathState paths[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Previous { TraPathHistory previous[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Current { TraPathHistory current[]; };
+
+void main() {
+  ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(cell, grid)))
+    return;
+  int id = cell.y * grid.x + cell.x;
+  TraPathState path = paths[id];
+  if (path.world.w <= 0.0) {
+    current[id] = TraPathHistory(vec4(0), vec4(0), vec4(0));
+    return;
+  }
+
+  vec3 light = path.radiance.rgb;
+  float length = 1.0;
+  if (enabled != 0u) {
+    vec3 sum = light;
+    vec3 low = light, high = light;
+    float total = 1.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        ivec2 sampleCell = cell + ivec2(x, y);
+        if ((x == 0 && y == 0) || any(lessThan(sampleCell, ivec2(0))) ||
+            any(greaterThanEqual(sampleCell, grid)))
+          continue;
+        TraPathState samplePath = paths[sampleCell.y * grid.x + sampleCell.x];
+        if (samplePath.world.w <= 0.0)
+          continue;
+        float planeDistance = abs(dot(samplePath.world.xyz - path.world.xyz, path.normal.xyz));
+        float alignment = dot(samplePath.normal.xyz, path.normal.xyz);
+        float weight = 0.45 * smoothstep(0.83, 0.98, alignment) *
+          (1.0 - smoothstep(0.5, 2.0, planeDistance / path.world.w));
+        if (weight > 0.0) {
+          sum += samplePath.radiance.rgb * weight;
+          total += weight;
+          low = min(low, samplePath.radiance.rgb);
+          high = max(high, samplePath.radiance.rgb);
+        }
+      }
+    }
+    light = sum / total;
+    if (useHistory != 0u) {
+      vec4 clip = previousClipFromScene * vec4(path.world.xyz, 1.0);
+      if (clip.w > 0.0) {
+        vec2 uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+        if (all(greaterThanEqual(uv, vec2(0))) && all(lessThan(uv, vec2(1)))) {
+          ivec2 oldCell = ivec2(uv * vec2(extent)) / stepSize;
+          TraPathHistory history = previous[oldCell.y * grid.x + oldCell.x];
+          if (history.world.w > 0.0 && dot(path.normal.xyz, history.normal.xyz) > 0.9 &&
+              distance(history.world.xyz, path.world.xyz) < 3.0 * max(path.world.w, history.world.w)) {
+            length = min(history.radiance.w + 1.0, 12.0);
+            vec3 historical = clamp(history.radiance.rgb, low - 0.08, high + 0.08);
+            light = mix(historical, light, 1.0 / length);
+          }
+        }
+      }
+    }
+  }
+  current[id] = TraPathHistory(path.world, path.normal, vec4(light, length));
+}

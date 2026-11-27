@@ -1,0 +1,105 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 9b72bb2..c29905c 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1,4 +1,7 @@
+ #include "d3d9_device.h"
++#include "tra_character_refinement.hpp"
++
++#include <intrin.h>
+ 
+ #include "d3d9_annotation.h"
+ #include "d3d9_common_texture.h"
+@@ -3094,6 +3097,92 @@ namespace dxvk {
+ 
+     PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO);
+ 
++    // The TRA archive tags the UVs of Lara's meshes. This is the game's
++    // immediate-mode draw site for its CPU-skinned, lit vertices.
++    static const auto gameModule = [] {
++      wchar_t path[MAX_PATH];
++      const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
++      if (length < 8 || length == MAX_PATH || _wcsicmp(path + length - 8, L"\\tra.exe"))
++        return uintptr_t(0);
++      return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
++    }();
++    const auto& stream = m_state.vertexBuffers[0];
++    if (gameModule && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gameModule + 0x174ce &&
++        PrimitiveType == D3DPT_TRIANGLELIST && !BaseVertexIndex && !MinVertexIndex &&
++        stream.stride == sizeof(tra::character::Vertex) && stream.offset % 4 == 0 &&
++        GetInstanceCount() == 1) {
++      const auto& elements = m_state.vertexDecl->GetElements();
++      constexpr D3DVERTEXELEMENT9 layout[]{
++        {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
++        {0, 12, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0},
++        {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0}
++      };
++      const auto* vb = GetCommonBuffer(stream.vertexBuffer);
++      const auto* ib = GetCommonBuffer(m_state.indices);
++      if (elements.size() == std::size(layout) &&
++          !std::memcmp(elements.data(), layout, sizeof(layout)) && vb && ib &&
++          ib->Desc()->Format == D3D9Format::INDEX16 &&
++          stream.offset + uint64_t(NumVertices) * stream.stride <= vb->Desc()->Size &&
++          (uint64_t(StartIndex) + indexCount) * sizeof(uint16_t) <= ib->Desc()->Size &&
++          vb->GetMappedSlice() && ib->GetMappedSlice()) {
++        const auto* vertexData = static_cast<const uint8_t*>(vb->GetMappedSlice()->mapPtr());
++        const auto* indexData = static_cast<const uint16_t*>(ib->GetMappedSlice()->mapPtr());
++        if (vertexData && indexData) {
++          const auto* source = reinterpret_cast<const tra::character::Vertex*>(vertexData + stream.offset);
++          const auto* faces = indexData + StartIndex;
++          const auto first = faces[0];
++          if (first < NumVertices && tra::character::tagged(source[first].u) &&
++              tra::character::tagged(source[first].v)) {
++            thread_local tra::character::Refinement geometry;
++            const bool refined = geometry.build(source, NumVertices, faces, PrimitiveCount);
++            if (!refined) {
++              geometry.vertices.assign(source, source + NumVertices);
++              for (auto& v : geometry.vertices) {
++                if (tra::character::tagged(v.u) && tra::character::tagged(v.v)) {
++                  v.u = tra::character::decode(v.u);
++                  v.v = tra::character::decode(v.v);
++                }
++              }
++            }
++
++            const auto vertexBytes = geometry.vertices.size() * sizeof(geometry.vertices[0]);
++            const auto* drawIndices = refined ? geometry.indices->data() : faces;
++            const auto drawIndexCount = refined ? static_cast<uint32_t>(geometry.indices->size()) : indexCount;
++            const auto indexBytes = size_t(drawIndexCount) * sizeof(*drawIndices);
++            auto upSlice = AllocUPBuffer(vertexBytes + indexBytes);
++            auto* data = static_cast<uint8_t*>(upSlice.mapPtr);
++            std::memcpy(data, geometry.vertices.data(), vertexBytes);
++            std::memcpy(data + vertexBytes, drawIndices, indexBytes);
++            EmitCs([slice = std::move(upSlice.slice), vertexBytes, indexBytes,
++                    drawIndexCount](DxvkContext* ctx) {
++              VkDrawIndexedIndirectCommand draw{};
++              draw.indexCount = drawIndexCount;
++              draw.instanceCount = 1;
++              ctx->bindVertexBuffer(0, slice.subSlice(0, vertexBytes), sizeof(tra::character::Vertex));
++              ctx->bindIndexBuffer(slice.subSlice(vertexBytes, indexBytes), VK_INDEX_TYPE_UINT16);
++              ctx->drawIndexed(1u, &draw);
++            });
++            m_dirty.set(D3D9DeviceDirtyFlag::VertexBuffers);
++            m_dirty.set(D3D9DeviceDirtyFlag::IndexBuffer);
++
++            static const bool trace = [] {
++              wchar_t value[2]{};
++              return GetEnvironmentVariableW(L"TRA_LARA_REFINEMENT_TRACE", value, 2) == 1 && value[0] == L'1';
++            }();
++            if (trace) {
++              static std::unordered_set<uint64_t> reported;
++              const auto state = *reinterpret_cast<const uint32_t*>(gameModule + 0x438838);
++              const uint64_t key = (uint64_t(state) << 33) | (uint64_t(refined) << 32) | PrimitiveCount;
++              if (reported.insert(key).second)
++                Logger::info(str::format("TRA_LARA_REFINEMENT ", state, " ", PrimitiveCount, " ",
++                  drawIndexCount / 3, " ", geometry.vertices.size()));
++            }
++            return D3D_OK;
++          }
++        }
++      }
++    }
++
+     VkDrawIndexedIndirectCommand draw = {};
+     draw.indexCount = indexCount;
+     draw.instanceCount = GetInstanceCount();

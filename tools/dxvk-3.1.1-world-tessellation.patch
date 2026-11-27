@@ -1,0 +1,122 @@
+diff --git a/src/d3d9/d3d9_constant_buffer.cpp b/src/d3d9/d3d9_constant_buffer.cpp
+index 13bff17..2876ab7 100644
+--- a/src/d3d9/d3d9_constant_buffer.cpp
++++ b/src/d3d9/d3d9_constant_buffer.cpp
+@@ -200,6 +200,9 @@ namespace dxvk {
+       case Kind::PSStaticConstants:
+         return VK_SHADER_STAGE_FRAGMENT_BIT;
+ 
++      case Kind::TraWorldConstants:
++        return VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
++
+       case Kind::Count:
+         break;
+     }
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index 83d72c2..3bdc19e 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1029,6 +1029,23 @@ namespace dxvk {
+ 
+     void PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs);
+ 
++    bool DrawTraWorld(const VkDrawIndexedIndirectCommand& draw);
++
++    struct TraWorldConstants {
++      Matrix4 objectToClip;
++      Matrix4 clipToObject;
++      Vector4 settings;
++      Vector4 exportScale;
++    };
++
++    Rc<DxvkShader> m_traWorldControl;
++    Rc<DxvkShader> m_traWorldEvaluation;
++    TraWorldConstants m_traWorldConstants;
++    bool m_traWorldConstantsValid = false;
++    uint32_t m_traWorldReportedVariants = 0u;
++    std::array<Rc<DxvkQuery>, 2> m_traWorldQueries;
++    std::array<bool, 2> m_traWorldQueryComplete = {};
++
+     void EnsureSamplerLimit();
+ 
+     template <D3D9ShaderType ShaderStage>
+diff --git a/src/d3d9/d3d9_shader.cpp b/src/d3d9/d3d9_shader.cpp
+index e0f77eb..adad0e7 100644
+--- a/src/d3d9/d3d9_shader.cpp
++++ b/src/d3d9/d3d9_shader.cpp
+@@ -1183,6 +1183,11 @@ namespace dxvk {
+       const void*                 pShaderBytecode)
+   : m_analysis(std::move(ShaderAnalysis)) {
+     const std::string name = ShaderKey.toString();
++    if (name == "vs.870700688592aca90340250b4532649d" ||
++        name == "vs.ecbcf755b9725360f865ca29085012ca")
++      m_traWorldVariant = 1;
++    else if (name == "vs.71ff90789136d29ce1c84a582833165f")
++      m_traWorldVariant = 2;
+     Logger::debug(str::format("Compiling shader ", name));
+     
+     m_shader = pDevice->GetDXVKDevice()->createCachedShader(
+diff --git a/src/d3d9/d3d9_shader.h b/src/d3d9/d3d9_shader.h
+index 8428df1..49e71eb 100644
+--- a/src/d3d9/d3d9_shader.h
++++ b/src/d3d9/d3d9_shader.h
+@@ -59,6 +59,7 @@ namespace dxvk {
+       VSDynamicConstants      = 4u,
+       PSShared                = 5u,
+       PSStaticConstants       = 6u,
++      TraWorldConstants       = 7u,
+ 
+       Count
+     };
+@@ -107,6 +108,8 @@ namespace dxvk {
+       return m_shader->debugName();
+     }
+ 
++    uint32_t GetTraWorldVariant() const { return m_traWorldVariant; }
++
+     const D3D9InputSignature& GetInputSignature() const {
+       return m_analysis.GetInputSignature();
+     }
+@@ -124,6 +127,7 @@ namespace dxvk {
+ 
+   private:
+ 
++    uint32_t              m_traWorldVariant = 0;
+     D3D9ShaderAnalysis    m_analysis;
+     Rc<DxvkShader>        m_shader;
+ 
+diff --git a/src/d3d9/meson.build b/src/d3d9/meson.build
+index 53d23a6..677cdc5 100644
+--- a/src/d3d9/meson.build
++++ b/src/d3d9/meson.build
+@@ -9,6 +9,8 @@ d3d9_shaders = files([
+   'shaders/d3d9_convert_nv12.comp',
+   'shaders/d3d9_convert_yv12.comp',
+   'shaders/d3d9_fixed_function_vert.vert',
++  'shaders/tra_world_control.tesc',
++  'shaders/tra_world_evaluation.tese',
+   'shaders/d3d9_fixed_function_frag.frag',
+   'shaders/d3d9_fixed_function_frag_sample.frag',
+ ])
+@@ -19,6 +21,7 @@ d3d9_src = [
+   'd3d9_adapter.cpp',
+   'd3d9_monitor.cpp',
+   'd3d9_device.cpp',
++  'd3d9_tra_world.cpp',
+   'd3d9_state.cpp',
+   'd3d9_cursor.cpp',
+   'd3d9_swapchain.cpp',
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3189,6 +3189,10 @@
+     draw.firstIndex = StartIndex;
+     draw.vertexOffset = BaseVertexIndex;
+ 
++    if (gameModule && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gameModule + 0xbe80 &&
++        PrimitiveType == D3DPT_TRIANGLELIST && DrawTraWorld(draw))
++      return D3D_OK;
++
+     // Batch draws without state changes if possible
+     if (m_csDataType == D3D9CmdType::DrawIndexed) {
+       auto* drawArgs = m_csChunk->pushData(m_csData, 1u);

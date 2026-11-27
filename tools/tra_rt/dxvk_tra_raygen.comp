@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D depthImage;
+layout(push_constant) uniform Parameters {
+  vec4 projection;
+  vec2 viewportDepth;
+  ivec2 size;
+  mat4 sceneFromClip;
+  int rayStep;
+  int rayDiagnostic;
+};
+
+float readDepth(ivec2 pixel) {
+  return texelFetch(depthImage, clamp(pixel, ivec2(0), size - 1), 0).r;
+}
+
+#include "tra_rt_surface.glsl"
+
+layout(set = 0, binding = 1, std430) writeonly buffer Rays {
+  RtRay rays[];
+};
+
+void main() {
+  ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 grid = (size + rayStep - 1) / rayStep;
+  if (any(greaterThanEqual(cell, grid)))
+    return;
+  ivec2 pixel = min(cell * rayStep + rayStep / 2, size - 1);
+  int base = (cell.y * grid.x + cell.x) * rtRaysPerPixel;
+  RtSurface surface;
+  bool valid = rtSurface(pixel, readDepth(pixel), surface);
+  RtRay emptyRay = RtRay(vec4(0.0, 0.0, 0.0, 1.0), vec4(0.0, 0.0, 1.0, 0.0));
+  for (int i = 0; i < rtRaysPerPixel; i++) {
+    bool activeRay = valid && (i != 5 || (rayDiagnostic == 2 && dot(surface.normal, rtSun) > 0.0));
+    rays[base + i] = activeRay ? rtMakeRay(surface, pixel, i) : emptyRay;
+  }
+}

@@ -1,0 +1,147 @@
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -6,6 +6,19 @@
+ #include "d3d9_window.h"
+ 
+ namespace dxvk {
++
++  static bool UseBorderlessFullscreen() {
++#ifdef _WIN32
++    static const bool enabled = [] {
++      wchar_t exclusive[2]{};
++      return ::GetEnvironmentVariableW(L"TRA_EXCLUSIVE_FULLSCREEN", exclusive, 2) != 1
++          || exclusive[0] != L'1';
++    }();
++    return enabled;
++#else
++    return false;
++#endif
++  }
+ 
+   static uint16_t MapGammaControlPoint(float x) {
+     if (x < 0.0f) x = 0.0f;
+@@ -66,12 +79,15 @@
+     DestroyBackBuffers();
+ 
+ #ifdef _WIN32
+-    if (m_monitor)
+-      LeaveFullscreenMode();
+-#else
+-    ResetWindowProc(m_window);
+-    RestoreDisplayMode(m_monitor);
++    if (UseBorderlessFullscreen()) {
++      if (m_monitor)
++        LeaveFullscreenMode();
++    } else
+ #endif
++    {
++      ResetWindowProc(m_window);
++      RestoreDisplayMode(m_monitor);
++    }
+ 
+     for (auto& p : m_presenters) {
+       if (p.second.presenter) {
+@@ -651,13 +667,16 @@
+         hr = EnterFullscreenMode(pPresentParams, pFullscreenDisplayMode);
+       } else {
+ #ifdef _WIN32
+-        hr = ApplyBorderlessWindow();
+-#else
+-        D3D9WindowMessageFilter filter(m_window);
+-        hr = ChangeDisplayMode(pPresentParams, pFullscreenDisplayMode);
+-        if (SUCCEEDED(hr))
+-          wsi::updateFullscreenWindow(m_monitor, m_window, true);
++        if (UseBorderlessFullscreen())
++          hr = ApplyBorderlessWindow();
++        else
+ #endif
++        {
++          D3D9WindowMessageFilter filter(m_window);
++          hr = ChangeDisplayMode(pPresentParams, pFullscreenDisplayMode);
++          if (SUCCEEDED(hr))
++            wsi::updateFullscreenWindow(m_monitor, m_window, true);
++        }
+       }
+       if (FAILED(hr))
+         return hr;
+@@ -971,7 +990,7 @@
+     PresenterDesc presenterDesc;
+     presenterDesc.deferSurfaceCreation = m_parent->GetOptions()->deferSurfaceCreation;
+ #ifdef _WIN32
+-    presenterDesc.disallowFullscreenExclusive = true;
++    presenterDesc.disallowFullscreenExclusive = UseBorderlessFullscreen();
+ #endif
+ 
+     Rc<Presenter> presenter = new Presenter(m_device, windowCtx.frameLatencySignal, presenterDesc, [
+@@ -1224,11 +1243,7 @@
+   void D3D9SwapChainEx::UpdateWindowedRefreshRate() {
+     // Ignore call if we are in fullscreen mode and
+     // know the active display mode already anyway
+-    if (!m_displayRefreshRateDirty
+-#ifndef _WIN32
+-        || m_monitor
+-#endif
+-    )
++    if (!m_displayRefreshRateDirty || (m_monitor && !UseBorderlessFullscreen()))
+       return;
+ 
+     m_displayRefreshRate = 0.0;
+@@ -1282,12 +1297,14 @@
+           D3DPRESENT_PARAMETERS* pPresentParams,
+     const D3DDISPLAYMODEEX*      pFullscreenDisplayMode) {    
+ #ifdef _WIN32
+-    wsi::saveWindowState(m_window, &m_windowState, true);
+-    const auto hr = ApplyBorderlessWindow();
+-    if (FAILED(hr))
+-      LeaveFullscreenMode();
+-    return hr;
+-#else
++    if (UseBorderlessFullscreen()) {
++      wsi::saveWindowState(m_window, &m_windowState, true);
++      const auto hr = ApplyBorderlessWindow();
++      if (FAILED(hr))
++        LeaveFullscreenMode();
++      return hr;
++    }
++#endif
+     if (FAILED(ChangeDisplayMode(pPresentParams, pFullscreenDisplayMode))) {
+       Logger::err("D3D9: EnterFullscreenMode: Failed to change display mode");
+       return D3DERR_INVALIDCALL;
+@@ -1315,7 +1332,6 @@
+     m_parent->NotifyFullscreen(m_window, true);
+     
+     return D3D_OK;
+-#endif
+   }
+   
+   
+@@ -1324,12 +1340,15 @@
+       return D3DERR_INVALIDCALL;
+     
+ #ifdef _WIN32
+-    ::SetWindowLongW(m_window, GWL_STYLE, m_windowState.win.style);
+-    ::SetWindowLongW(m_window, GWL_EXSTYLE, m_windowState.win.exstyle);
+-    wsi::restoreWindowState(m_window, &m_windowState, true);
+-    m_monitor = nullptr;
+-    m_displayRefreshRateDirty = true;
+-#else
++    if (UseBorderlessFullscreen()) {
++      ::SetWindowLongW(m_window, GWL_STYLE, m_windowState.win.style);
++      ::SetWindowLongW(m_window, GWL_EXSTYLE, m_windowState.win.exstyle);
++      wsi::restoreWindowState(m_window, &m_windowState, true);
++      m_monitor = nullptr;
++      m_displayRefreshRateDirty = true;
++      return D3D_OK;
++    }
++#endif
+     if (FAILED(RestoreDisplayMode(m_monitor)))
+       Logger::warn("D3D9: LeaveFullscreenMode: Failed to restore display mode");
+     
+@@ -1344,7 +1363,6 @@
+     wsi::restoreWindowState(m_window, &m_windowState, false);
+ 
+     m_parent->NotifyFullscreen(m_window, false);
+-#endif
+     
+     return D3D_OK;
+   }

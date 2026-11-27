@@ -1,0 +1,11 @@
+--- a/src/dxvk/dxvk_cmdlist.h
++++ b/src/dxvk/dxvk_cmdlist.h
+@@ -812,6 +812,8 @@
+     
+     VkCommandBuffer traRadeonCommandBuffer() {
+       m_cmd.execCommands = true;
++      // External SDK commands bind classic descriptor sets, invalidating heaps.
++      invalidateDescriptorHeapBinding();
+       return getCmdBuffer();
+     }
+ 

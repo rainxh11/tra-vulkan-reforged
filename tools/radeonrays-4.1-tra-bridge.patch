@@ -1,0 +1,54 @@
+--- a/src/core/src/radeonrays.cpp
++++ b/src/core/src/radeonrays.cpp
+@@ -131,7 +131,7 @@
+     }
+ 
+     // logging it aftewards since off is possible
+-    Logger::Get().Info("rrSetLogLevel({})", log_level);
++    Logger::Get().Info("rrSetLogLevel({})", static_cast<int>(log_level));
+     return RR_SUCCESS;
+ }
+ 
+--- a/src/core/src/vlk/gpu_helper.h
++++ b/src/core/src/vlk/gpu_helper.h
+@@ -71,8 +71,13 @@
+     }
+     ~GpuHelper()
+     {
+-        queue.waitIdle();
+-        device.waitIdle();
++        // The owner of an external device retains this context until its
++        // submitted work is complete. It also owns queue synchronization.
++        if (!is_external)
++        {
++            queue.waitIdle();
++            device.waitIdle();
++        }
+         if (command_pool)
+         {
+             device.destroyCommandPool(command_pool);
+@@ -324,8 +329,8 @@
+             vk::PipelineBindPoint::eCompute, layout, first_set, num_desc_sets, desc_sets, 0u, nullptr);
+     }
+ 
+-    bool IsAmdDevice() const { return device_properties.vendorID == VK_VENDOR_ID_AMD; }
+-    bool IsNvDevice() const { return device_properties.vendorID == VK_VENDOR_ID_NVIDIA; }
++    bool IsAmdDevice() const { return !is_external && device_properties.vendorID == VK_VENDOR_ID_AMD; }
++    bool IsNvDevice() const { return !is_external && device_properties.vendorID == VK_VENDOR_ID_NVIDIA; }
+ 
+     vk::Instance                       instance           = nullptr;
+     vk::Device                         device             = nullptr;
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -181,6 +181,11 @@
+ 
+ add_library(radeonrays ${RR_SOURCES})
+ 
++set(TRA_RADEON_BRIDGE "" CACHE FILEPATH "TRA renderer bridge source")
++if (TRA_RADEON_BRIDGE AND ENABLE_VULKAN)
++    target_sources(radeonrays PRIVATE "${TRA_RADEON_BRIDGE}")
++endif()
++
+ target_include_directories(radeonrays
+     INTERFACE
+         ${CMAKE_CURRENT_SOURCE_DIR}/include

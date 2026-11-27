@@ -1,0 +1,239 @@
+diff --git a/src/d3d9/d3d9_options.cpp b/src/d3d9/d3d9_options.cpp
+index e46864e..9aec789 100644
+--- a/src/d3d9/d3d9_options.cpp
++++ b/src/d3d9/d3d9_options.cpp
+@@ -44,6 +44,7 @@ namespace dxvk {
+     this->maxFrameLatency               = config.getOption<int32_t>     ("d3d9.maxFrameLatency",               0);
+     this->maxFrameRate                  = config.getOption<int32_t>     ("dxvk.maxFrameRate",
+                                           config.getOption<int32_t>     ("d3d9.maxFrameRate",                  0));
++    this->experimentalSdrToHdr         = config.getOption<bool>("d3d9.experimentalSdrToHdr", false);
+     this->presentInterval               = config.getOption<int32_t>     ("d3d9.presentInterval",               -1);
+     this->shaderModel                   = config.getOption<int32_t>     ("d3d9.shaderModel",                   3u);
+     this->dpiAware                      = config.getOption<bool>        ("d3d9.dpiAware",                      true);
+diff --git a/src/d3d9/d3d9_options.h b/src/d3d9/d3d9_options.h
+index e69a39a..729f23c 100644
+--- a/src/d3d9/d3d9_options.h
++++ b/src/d3d9/d3d9_options.h
+@@ -38,6 +38,7 @@ namespace dxvk {
+     /// Present interval. Overrides the value
+     /// in D3DPRESENT_PARAMS used in swapchain present.
+     int32_t presentInterval;
++    bool experimentalSdrToHdr;
+ 
+     /// Override maximum frame latency if the app specifies
+     /// a higher value. May help with frame timing issues.
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index d672f11..39d63b8 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -960,11 +960,11 @@ namespace dxvk {
+   }
+ 
+ 
+-  Rc<Presenter> D3D9SwapChainEx::CreatePresenter(HWND Window, Rc<sync::Signal> Signal) {
++  Rc<Presenter> D3D9SwapChainEx::CreatePresenter(HWND Window, D3D9WindowContext& windowCtx) {
+     PresenterDesc presenterDesc;
+     presenterDesc.deferSurfaceCreation = m_parent->GetOptions()->deferSurfaceCreation;
+ 
+-    Rc<Presenter> presenter = new Presenter(m_device, Signal, presenterDesc, [
++    Rc<Presenter> presenter = new Presenter(m_device, windowCtx.frameLatencySignal, presenterDesc, [
+       cDevice = m_device,
+       cWindow = Window
+     ] (VkSurfaceKHR* surface) {
+@@ -976,8 +976,14 @@ namespace dxvk {
+         surface);
+     });
+ 
++    if (m_parent->GetOptions()->experimentalSdrToHdr) {
++      windowCtx.hdrOutputAllowed = presenter->supportsColorSpace(VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
++      if (!windowCtx.hdrOutputAllowed)
++        Logger::info("D3D9: HDR output unavailable, using the game's original SDR format");
++    }
++
+     presenter->setSurfaceExtent(m_swapchainExtent);
+-    presenter->setSurfaceFormat(GetSurfaceFormat());
++    presenter->setSurfaceFormat(GetSurfaceFormat(windowCtx.hdrOutputAllowed));
+ 
+     if (m_hdrMetadata)
+       presenter->setHdrMetadata(*m_hdrMetadata);
+@@ -1007,7 +1013,7 @@ namespace dxvk {
+         std::forward_as_tuple()).first;
+ 
+       entry->second.frameLatencySignal = new sync::Fence(entry->second.frameId);
+-      entry->second.presenter = CreatePresenter(m_window, entry->second.frameLatencySignal);
++      entry->second.presenter = CreatePresenter(m_window, entry->second);
+ 
+       if (m_presentParams.hDeviceWindow == m_window && m_latencyTracking)
+         m_latencyTracker = m_device->createLatencyTracker(entry->second.presenter);
+@@ -1099,7 +1105,8 @@ namespace dxvk {
+ #endif
+     }
+ 
+-    m_blitter = new DxvkSwapchainBlitter(m_device, std::move(hud));
++    m_blitter = new DxvkSwapchainBlitter(m_device, std::move(hud),
++      m_parent->GetOptions()->experimentalSdrToHdr);
+   }
+ 
+ 
+@@ -1160,7 +1167,10 @@ namespace dxvk {
+   }
+ 
+ 
+-  VkSurfaceFormatKHR D3D9SwapChainEx::GetSurfaceFormat() {
++  VkSurfaceFormatKHR D3D9SwapChainEx::GetSurfaceFormat(bool hdrOutputAllowed) {
++    if (hdrOutputAllowed && m_colorspace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
++      return { VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT };
++
+     D3D9Format format = EnumerateFormat(m_presentParams.BackBufferFormat);
+ 
+     switch (format) {
+@@ -1370,7 +1380,7 @@ namespace dxvk {
+   void D3D9SwapChainEx::UpdatePresentParameters() {
+     if (m_wctx) {
+       m_wctx->presenter->setSurfaceExtent(m_swapchainExtent);
+-      m_wctx->presenter->setSurfaceFormat(GetSurfaceFormat());
++      m_wctx->presenter->setSurfaceFormat(GetSurfaceFormat(m_wctx->hdrOutputAllowed));
+     }
+   }
+ 
+@@ -1431,7 +1441,7 @@ namespace dxvk {
+     m_swapchain->m_colorspace = ColorSpace;
+ 
+     if (m_swapchain->m_wctx)
+-      m_swapchain->m_wctx->presenter->setSurfaceFormat(m_swapchain->GetSurfaceFormat());
++      m_swapchain->m_wctx->presenter->setSurfaceFormat(m_swapchain->GetSurfaceFormat(m_swapchain->m_wctx->hdrOutputAllowed));
+ 
+     return S_OK;
+   }
+diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
+index 811124d..bc23bb3 100644
+--- a/src/d3d9/d3d9_swapchain.h
++++ b/src/d3d9/d3d9_swapchain.h
+@@ -57,6 +57,7 @@ namespace dxvk {
+     Rc<sync::Fence>                frameLatencySignal;
+ 
+     uint32_t                       deviceResetCounter = 0u;
++    bool                           hdrOutputAllowed = false;
+   };
+ 
+   using D3D9SwapChainExBase = D3D9DeviceChild<IDirect3DSwapChain9Ex>;
+@@ -192,7 +193,7 @@ namespace dxvk {
+ 
+     Rc<Presenter> CreatePresenter(
+             HWND                Window,
+-            Rc<sync::Signal>    Signal);
++            D3D9WindowContext& windowCtx);
+ 
+     HRESULT CreateBackBuffers(
+             uint32_t            NumBackBuffers,
+@@ -208,7 +209,7 @@ namespace dxvk {
+ 
+     uint32_t GetActualFrameLatency();
+ 
+-    VkSurfaceFormatKHR GetSurfaceFormat();
++    VkSurfaceFormatKHR GetSurfaceFormat(bool hdrOutputAllowed);
+     
+     void NormalizePresentParameters(D3DPRESENT_PARAMETERS* pPresentParams);
+ 
+diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
+index 1bcdafa..62afc3c 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -12,8 +12,9 @@ namespace dxvk {
+   
+   DxvkSwapchainBlitter::DxvkSwapchainBlitter(
+     const Rc<DxvkDevice>& device,
+-    const Rc<hud::Hud>&   hud)
+-  : m_device(device), m_hud(hud),
++    const Rc<hud::Hud>&   hud,
++          bool            sdrToHdr)
++  : m_device(device), m_hud(hud), m_sdrToHdr(sdrToHdr),
+     m_blitLayout(createBlitPipelineLayout()),
+     m_cursorLayout(createCursorPipelineLayout()) {
+     this->createSampler();
+@@ -718,7 +719,7 @@ namespace dxvk {
+     const DxvkSwapchainPipelineKey&   key) {
+     auto vk = m_device->vkd();
+ 
+-    static const std::array<VkSpecializationMapEntry, 8> specMap = {{
++    static const std::array<VkSpecializationMapEntry, 9> specMap = {{
+       { 0, offsetof(SpecConstants, sampleCount),    sizeof(VkSampleCountFlagBits) },
+       { 1, offsetof(SpecConstants, gammaBound),     sizeof(VkBool32) },
+       { 2, offsetof(SpecConstants, srcSpace),       sizeof(VkColorSpaceKHR) },
+@@ -727,6 +728,7 @@ namespace dxvk {
+       { 5, offsetof(SpecConstants, dstIsSrgb),      sizeof(VkBool32) },
+       { 6, offsetof(SpecConstants, compositeHud),   sizeof(VkBool32) },
+       { 7, offsetof(SpecConstants, compositeCursor),sizeof(VkBool32) },
++      { 8, offsetof(SpecConstants, sdrToHdr),        sizeof(VkBool32) },
+     }};
+ 
+     SpecConstants specConstants = { };
+@@ -737,6 +739,7 @@ namespace dxvk {
+     specConstants.dstSpace = key.dstSpace;
+     specConstants.dstIsSrgb = lookupFormatInfo(key.dstFormat)->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
+     specConstants.compositeCursor = key.compositeCursor;
++    specConstants.sdrToHdr = m_sdrToHdr;
+     specConstants.compositeHud = key.compositeHud;
+ 
+     // Avoid redundant color space conversions if color spaces
+diff --git a/src/dxvk/dxvk_swapchain_blitter.h b/src/dxvk/dxvk_swapchain_blitter.h
+index f5233ba..b3d3772 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -114,7 +114,8 @@ namespace dxvk {
+ 
+     DxvkSwapchainBlitter(
+       const Rc<DxvkDevice>& device,
+-      const Rc<hud::Hud>&   hud);
++      const Rc<hud::Hud>&   hud,
++            bool            sdrToHdr = false);
+     ~DxvkSwapchainBlitter();
+ 
+     /**
+@@ -186,6 +187,7 @@ namespace dxvk {
+       VkBool32 dstIsSrgb;
+       VkBool32 compositeHud;
+       VkBool32 compositeCursor;
++      VkBool32 sdrToHdr;
+     };
+ 
+     struct PushConstants {
+@@ -212,6 +214,7 @@ namespace dxvk {
+ 
+     Rc<DxvkDevice>      m_device;
+     Rc<hud::Hud>        m_hud;
++    bool                m_sdrToHdr;
+ 
+     dxvk::mutex         m_mutex;
+     Rc<DxvkBuffer>      m_gammaBuffer;
+diff --git a/src/dxvk/shaders/dxvk_present_common.glsl b/src/dxvk/shaders/dxvk_present_common.glsl
+index 5836e44..0fb6774 100644
+--- a/src/dxvk/shaders/dxvk_present_common.glsl
++++ b/src/dxvk/shaders/dxvk_present_common.glsl
+@@ -12,6 +12,7 @@ layout(constant_id = 4) const uint c_dst_color_space = VK_COLOR_SPACE_SRGB_NONLI
+ layout(constant_id = 5) const bool c_dst_is_srgb = true;
+ layout(constant_id = 6) const bool c_composite_hud = false;
+ layout(constant_id = 7) const bool c_composite_cursor = false;
++layout(constant_id = 8) const bool c_sdr_to_hdr = false;
+ 
+ layout(set = 0, binding = 0) uniform sampler s_samplers[];
+ 
+@@ -113,6 +114,18 @@ vec4 sc_rgb_to_output(vec4 color) {
+     }
+   }
+ 
++  // Preserve SDR reference white in the midtones. Expand only the top
++  // end of the SDR signal toward the 400-nit output target. The conversion
++  // runs only when the WSI actually selected an HDR color space.
++  if (c_sdr_to_hdr && c_src_color_space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
++      && (c_dst_color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
++       || c_dst_color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT)) {
++    float peak = max(color.r, max(color.g, color.b));
++    float white = nits_to_sc_rgb(vec3(SDR_NITS)).r;
++    float knee = smoothstep(0.55f, 1.0f, peak / white);
++    color.rgb *= mix(1.0f, 400.0f / SDR_NITS, knee);
++  }
++
+   switch (c_dst_color_space) {
+     default:
+     case VK_COLOR_SPACE_PASS_THROUGH_EXT:

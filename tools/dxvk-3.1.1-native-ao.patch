@@ -1,0 +1,179 @@
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -12,6 +12,7 @@
+   'shaders/dxvk_present_frag_ms_blit.frag',
+   'shaders/dxvk_present_vert.vert',
+   'shaders/dxvk_tra_smaa.frag',
++  'shaders/dxvk_tra_ao.frag',
+ 
+   'hud/shaders/hud_chunk_frag_background.frag',
+   'hud/shaders/hud_chunk_frag_visualize.frag',
+@@ -83,6 +84,7 @@
+   'dxvk_stats.cpp',
+   'dxvk_swapchain_blitter.cpp',
+   'dxvk_tra_smaa.cpp',
++  'dxvk_tra_ao.cpp',
+   'dxvk_unbound.cpp',
+   'dxvk_util.cpp',
+ 
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -138,7 +138,9 @@
+       const Rc<DxvkImageView>&  dstView,
+             VkRect2D            dstRect,
+       const Rc<DxvkImageView>&  srcView,
+-            VkRect2D            srcRect);
++            VkRect2D            srcRect,
++      const Rc<DxvkImageView>&  depth = {},
++      const std::array<float, 6>& projection = {});
+ 
+     /**
+      * \brief Sets gamma ramp
+@@ -217,6 +219,12 @@
+     Rc<hud::Hud>        m_hud;
+     bool                m_sdrToHdr;
+     bool                m_smaa;
++    std::array<Rc<DxvkImageView>, 2> m_traAoViews;
++    std::array<VkPipeline, 3> m_traAoPipelines = {};
++    const DxvkPipelineLayout* m_traAoLayout = nullptr;
++
++    Rc<DxvkImageView> performTraAo(const Rc<DxvkCommandList>& ctx, const Rc<DxvkImageView>& source,
++      VkRect2D rect, const Rc<DxvkImageView>& depth, const std::array<float, 6>& projection);
+     Rc<DxvkImageView>   m_smaaArea;
+     Rc<DxvkImageView>   m_smaaSearch;
+     std::array<Rc<DxvkImageView>, 3> m_smaaViews;
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -33,6 +33,8 @@
+ 
+     for (auto pipeline : m_smaaPipelines)
+       vk->vkDestroyPipeline(vk->device(), pipeline, nullptr);
++    for (auto pipeline : m_traAoPipelines)
++      vk->vkDestroyPipeline(vk->device(), pipeline, nullptr);
+   }
+ 
+ 
+@@ -42,7 +44,9 @@
+     const Rc<DxvkImageView>&  dstView,
+           VkRect2D            dstRect,
+     const Rc<DxvkImageView>&  srcView,
+-          VkRect2D            srcRect) {
++          VkRect2D            srcRect,
++    const Rc<DxvkImageView>& depth,
++    const std::array<float, 6>& projection) {
+     std::unique_lock lock(m_mutex);
+ 
+     // Update HUD, if we have one
+@@ -78,7 +82,9 @@
+     else
+       destroyHudImage();
+ 
+-    auto scene = m_smaa ? performSmaa(ctx, srcView, srcRect) : srcView;
++    auto scene = depth ? performTraAo(ctx, srcView, srcRect, depth, projection) : srcView;
++    if (m_smaa)
++      scene = performSmaa(ctx, scene, srcRect);
+ 
+     VkImageLayout renderLayout = dstView->getLayout();
+ 
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1031,6 +1031,13 @@
+ 
+     bool DrawTraWorld(const VkDrawIndexedIndirectCommand& draw);
+ 
++    struct TraAoFrame {
++      Rc<DxvkImage> depth;
++      std::array<float, 6> projection = {};
++    };
++    TraAoFrame m_traAoFrame;
++    void CaptureTraAoDepth();
++
+     struct TraWorldConstants {
+       Matrix4 objectToClip;
+       Matrix4 clipToObject;
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3190,8 +3190,11 @@
+     draw.vertexOffset = BaseVertexIndex;
+ 
+     if (gameModule && reinterpret_cast<uintptr_t>(_ReturnAddress()) == gameModule + 0xbe80 &&
+-        PrimitiveType == D3DPT_TRIANGLELIST && DrawTraWorld(draw))
+-      return D3D_OK;
++        PrimitiveType == D3DPT_TRIANGLELIST) {
++      CaptureTraAoDepth();
++      if (DrawTraWorld(draw))
++        return D3D_OK;
++    }
+ 
+     // Batch draws without state changes if possible
+     if (m_csDataType == D3D9CmdType::DrawIndexed) {
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -878,6 +878,7 @@
+ 
+     Rc<DxvkImage> swapImage = m_backBuffers[0]->GetCommonTexture()->GetImage();
+     Rc<DxvkImageView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
++    auto ao = std::exchange(m_parent->m_traAoFrame, {});
+ 
+     // Presentation semaphores and WSI swap chain image
+     PresenterSync sync = { };
+@@ -915,6 +916,7 @@
+         cBlitter        = m_blitter,
+         cColorSpace     = m_colorspace,
+         cSrcView        = swapImageView,
++        cAo             = std::move(ao),
+         cSrcRect        = srcRect,
+         cDstView        = backBuffer->createView(viewInfo),
+         cDstRect        = dstRect,
+@@ -930,11 +932,31 @@
+           ctx->ensureImageCompatibility(cSrcView->image(), usage);
+         }
+ 
++        Rc<DxvkImageView> depth;
++        if (cAo.depth && cAo.depth->info().extent == cSrcView->mipLevelExtent(0)) {
++          DxvkImageUsageInfo usage = {};
++          usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++          usage.stages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++          usage.access = VK_ACCESS_SHADER_READ_BIT;
++          usage.layout = VK_IMAGE_LAYOUT_GENERAL;
++          if (ctx->ensureImageCompatibility(cAo.depth, usage)) {
++            DxvkImageViewKey key = {};
++            key.viewType = VK_IMAGE_VIEW_TYPE_2D;
++            key.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++            key.format = cAo.depth->info().format;
++            key.aspects = VK_IMAGE_ASPECT_DEPTH_BIT;
++            key.layout = usage.layout;
++            key.mipCount = 1u;
++            key.layerCount = 1u;
++            depth = cAo.depth->createView(key);
++          }
++        }
++
+         // Blit back buffer onto Vulkan swap chain
+         auto contextObjects = ctx->beginExternalRendering();
+ 
+         cBlitter->present(contextObjects, VkClearColorValue(),
+-          cDstView, cDstRect, cSrcView, cSrcRect);
++          cDstView, cDstRect, cSrcView, cSrcRect, depth, cAo.projection);
+ 
+         // Submit command list and present
+         ctx->synchronizeWsi(cSync);
+--- a/src/d3d9/d3d9_tra_world.cpp
++++ b/src/d3d9/d3d9_tra_world.cpp
+@@ -1,3 +1,7 @@
++#include "../util/util_env.h"
++#include "d3d9_swapchain.h"
++#include "d3d9_surface.h"
++#include <cmath>
+ #include "d3d9_device.h"
+ #include "d3d9_vertex_declaration.h"
+ 
+@@ -8,6 +12,8 @@
+ #include <tra_world_evaluation.h>
+ 
+ namespace dxvk {
++
++#include "d3d9_tra_ao.inc"
+ 
+   bool D3D9DeviceEx::DrawTraWorld(const VkDrawIndexedIndirectCommand& draw) {
+     struct Options {

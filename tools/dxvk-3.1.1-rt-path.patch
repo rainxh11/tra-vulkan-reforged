@@ -1,0 +1,206 @@
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -14,6 +14,8 @@
+   'shaders/dxvk_tra_smaa.frag',
+   'shaders/dxvk_tra_ao.frag',
+   'shaders/dxvk_tra_raygen.comp',
++  'shaders/dxvk_tra_path.comp',
++  'shaders/dxvk_tra_denoise.comp',
+ 
+   'hud/shaders/hud_chunk_frag_background.frag',
+   'hud/shaders/hud_chunk_frag_visualize.frag',
+--- a/src/d3d9/d3d9_tra_ao.inc
++++ b/src/d3d9/d3d9_tra_ao.inc
+@@ -1,7 +1,7 @@
+   void D3D9DeviceEx::CaptureTraAoDepth() {
+     static const bool enabled = [] {
+       const auto view = env::getEnvVar("TRA_RT_VIEW");
+-      return view == "ao" || view == "lighting" ||
++      return view == "ao" || view == "lighting" || view == "pathtrace" ||
+         (view != "albedo" && !env::getEnvVar("TRA_NATIVE_AO").empty());
+     }();
+     if (!enabled || m_traAoFrame.depth || !m_state.depthStencil || !m_state.vertexShader ||
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -926,13 +926,22 @@
+         cSync           = sync,
+         cFrameId        = m_wctx->frameId,
+         cLatency        = m_latencyTracker
+-      ] (DxvkContext* ctx) {
++      ] (DxvkContext* ctx) mutable {
+         // Update back buffer color space as necessary
+         if (cSrcView->image()->info().colorSpace != cColorSpace) {
+           DxvkImageUsageInfo usage = { };
+           usage.colorSpace = cColorSpace;
+ 
+           ctx->ensureImageCompatibility(cSrcView->image(), usage);
++        }
++
++        if (cRayFrame.mesh) {
++          DxvkImageUsageInfo usage = {};
++          usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++          usage.stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
++          usage.access = VK_ACCESS_SHADER_READ_BIT;
++          if (!ctx->ensureImageCompatibility(cSrcView->image(), usage))
++            cRayFrame.mesh = nullptr;
+         }
+ 
+         Rc<DxvkImageView> depth;
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -221,7 +221,7 @@
+     bool                m_sdrToHdr;
+     bool                m_smaa;
+     std::array<Rc<DxvkImageView>, 2> m_traAoViews;
+-    std::array<VkPipeline, 9> m_traAoPipelines = {};
++    std::array<VkPipeline, 12> m_traAoPipelines = {};
+     Rc<TraRadeon> m_traRadeon;
+     bool m_traRadeonUnavailable = false, m_traRadeonReported = false;
+     const DxvkPipelineLayout* m_traAoLayout = nullptr;
+--- a/src/dxvk/dxvk_tra_ao.cpp
++++ b/src/dxvk/dxvk_tra_ao.cpp
+@@ -17,27 +17,33 @@
+ 
+     static const auto mode = env::getEnvVar("TRA_NATIVE_AO");
+     static const auto view = env::getEnvVar("TRA_RT_VIEW");
+-    static const int32_t diagnostic = view == "ao" ? 1 : view == "lighting" ? 2 : 0;
++    static const int32_t diagnostic = view == "ao" ? 1 : view == "lighting" ? 2 : view == "pathtrace" ? 3 : 0;
+     const bool useRays = rayFrame.hierarchy && diagnostic != 0;
+     if (!useRays && mode.empty())
+       return source;
+     TraAoParameters params{projection, int32_t(full.width), int32_t(full.height),
+       rayFrame.sceneFromClip, 4, diagnostic};
+     bool useRadeon = false;
++    const bool pathTrace = diagnostic == 3;
+     if (useRays && rayFrame.mesh && !m_traRadeonUnavailable) {
+       params.rayStep = std::max(8u, (std::max(full.width, full.height) + 319u) / 320u);
+       const uint32_t step = params.rayStep;
+       const VkExtent2D grid{(full.width + step - 1) / step, (full.height + step - 1) / step};
+       try {
+-        if (!m_traRadeon || !m_traRadeon->matches(rayFrame.mesh, grid))
+-          m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid);
+-        useRadeon = m_traRadeon->dispatch(ctx, depth, params);
++        if (!m_traRadeon || !m_traRadeon->matches(rayFrame.mesh, grid, pathTrace))
++          m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid, pathTrace);
++        useRadeon = m_traRadeon->dispatch(ctx, depth, source, params);
+         if (!useRadeon) {
+           m_traRadeonUnavailable = true;
+           m_traRadeon = nullptr;
+         } else if (!m_traRadeonReported) {
+-          Logger::info(str::format("TRA RT: live Radeon Rays, ", grid.width * grid.height * 6,
+-            " rays per frame, scene depth ", full.width, "x", full.height));
++          if (pathTrace)
++            Logger::info(str::format("TRA RT: Radeon Rays path tracing, 3 lighting vertices, ",
++              grid.width, "x", grid.height, " ray grid, scene depth ", full.width, "x", full.height,
++              ", temporal/spatial denoising ", env::getEnvVar("TRA_RT_RAW_PATH") != "1" ? "on" : "off"));
++          else
++            Logger::info(str::format("TRA RT: live Radeon Rays, ", grid.width * grid.height * 6,
++              " rays per frame, scene depth ", full.width, "x", full.height));
+           m_traRadeonReported = true;
+         }
+       } catch (const DxvkError& e) {
+@@ -50,7 +56,10 @@
+     } else if (!useRays) {
+       m_traRadeon = nullptr;
+     }
+-    const auto algorithm = useRadeon ? 5u : useRays ? 4u : mode == "cacao" ? 1u :
++    const bool usePath = useRadeon && pathTrace;
++    if (pathTrace && !usePath)
++      params.diagnostic = 2;
++    const auto algorithm = usePath ? 6u : useRadeon ? 5u : useRays ? 4u : mode == "cacao" ? 1u :
+       mode == "assao" ? 2u : mode == "gtao" ? 3u : 0u;
+ 
+     if (!m_traAoLayout) {
+@@ -89,7 +98,7 @@
+           output->image()->info().colorSpace != space)
+         output = createSmaaView(sizes[pass], format, space, false);
+ 
+-      auto& pipeline = m_traAoPipelines[(useRadeon ? 6 : useRays ? 3 : 0) + (pass && srgb ? 2 : pass)];
++      auto& pipeline = m_traAoPipelines[(usePath ? 9 : useRadeon ? 6 : useRays ? 3 : 0) + (pass && srgb ? 2 : pass)];
+       if (!pipeline) {
+         const std::array<uint32_t, 3> constants = {pass != 0, srgb, algorithm};
+         const std::array<VkSpecializationMapEntry, 3> entries = {{{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}};
+@@ -142,10 +151,10 @@
+       }
+       const std::array<Rc<DxvkBuffer>, 5> buffers = {
+         useRays && !useRadeon ? rayFrame.hierarchy : nullptr,
+-        useRadeon ? m_traRadeon->rays() : nullptr,
+-        useRadeon ? m_traRadeon->hits() : nullptr,
+-        useRadeon ? rayFrame.mesh->vertices : nullptr,
+-        useRadeon ? rayFrame.mesh->indices : nullptr
++        usePath ? m_traRadeon->filteredLight() : useRadeon ? m_traRadeon->rays() : nullptr,
++        useRadeon && !usePath ? m_traRadeon->hits() : nullptr,
++        useRadeon && !usePath ? rayFrame.mesh->vertices : nullptr,
++        useRadeon && !usePath ? rayFrame.mesh->indices : nullptr
+       };
+       for (size_t i = 0; i < buffers.size(); i++) {
+         auto& descriptor = descriptors[views.size() + i];
+--- a/src/dxvk/shaders/dxvk_tra_ao.frag
++++ b/src/dxvk/shaders/dxvk_tra_ao.frag
+@@ -40,6 +40,10 @@
+ #include "tra_rt_surface.glsl"
+ #include "tra_rt_visibility.glsl"
+ #include "tra_rt_radeon.glsl"
++#include "tra_rt_path_data.glsl"
++layout(set = 0, binding = 4, std430) readonly buffer FilteredPathLight {
++  TraPathHistory pathLight[];
++};
+ 
+ bool sampleDelta(ivec2 pixel, vec3 origin, out vec3 delta) {
+   if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size)))
+@@ -179,6 +183,12 @@
+     ivec2 cell = pixel;
+     pixel = min(stepSize * pixel + stepSize / 2, size - 1);
+     float depth = readDepth(pixel);
++    if (algorithm == 6) {
++      int gridWidth = (size.x + rayStep - 1) / rayStep;
++      TraPathHistory sampleLight = pathLight[cell.y * gridWidth + cell.x];
++      color = vec4(sampleLight.radiance.rgb, sampleLight.world.w > 0.0 ? depth : -1.0);
++      return;
++    }
+     vec3 lighting;
+     if (algorithm == 5)
+       lighting = radeonLighting(cell, pixel, depth);
+@@ -202,14 +212,16 @@
+   float average = 0.0;
+   float sun = 0.0;
+   vec3 bounce = vec3(0.0);
++  vec3 pathRadiance = vec3(0.0);
+   float weights = 0.0;
+   for (int y = 0; y < 2; y++) {
+     for (int x = 0; x < 2; x++) {
+       ivec2 p = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
+       vec4 sampleAo = texelFetch(obscurance, p, 0);
+-      if (sampleAo.x < 0.0)
+-        continue;
+-      float relativeDifference = abs(viewDepth(sampleAo.y) - z) / max(z, 0.0001);
++      float sampleDepth = algorithm == 6 ? sampleAo.w : sampleAo.y;
++      if ((algorithm == 6 ? sampleAo.w : sampleAo.x) < 0.0)
++        continue;
++      float relativeDifference = abs(viewDepth(sampleDepth) - z) / max(z, 0.0001);
+       float weight = max(0.0, 1.0 - 44.0 * relativeDifference);
+       if (algorithm >= 4) {
+         vec2 interpolation = 1.0 - abs(sampleCoord - vec2(base + ivec2(x, y)));
+@@ -219,11 +231,20 @@
+           bounce += unpackUnorm4x8(uint(sampleAo.w)).rgb * weight;
+         }
+       }
+-      average += sampleAo.x * weight;
++      if (algorithm == 6)
++        pathRadiance += sampleAo.rgb * weight;
++      else
++        average += sampleAo.x * weight;
+       weights += weight;
+     }
+   }
+-  if (algorithm >= 4) {
++  if (algorithm == 6) {
++    if (weights > 0.01) {
++      vec3 albedo = linearColor ? color.rgb : color.rgb * color.rgb;
++      vec3 result = albedo * pathRadiance / weights;
++      color.rgb = linearColor ? result : sqrt(max(result, vec3(0.0)));
++    }
++  } else if (algorithm >= 4) {
+     if (rayDiagnostic == 1)
+       color.rgb = vec3(weights > 0.01 ? average / weights : 0.25);
+     else if (weights > 0.01) {

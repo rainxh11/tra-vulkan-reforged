@@ -1,0 +1,89 @@
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 4) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT world;
+layout(set = 0, binding = 1, std430) buffer Frame { uint words[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Positions { float positions[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Indices { uint indices[]; };
+layout(push_constant) uniform Camera {
+  mat4 sceneFromClip;
+  uint width;
+  uint height;
+  uint staticTriangles;
+};
+shared uint tileMask;
+shared uint dynamicHits;
+
+vec3 vertex(uint index) {
+  uint offset = indices[index] * 3u;
+  return vec3(positions[offset], positions[offset + 1u], positions[offset + 2u]);
+}
+
+void sourceSurface(vec2 ndc, inout vec3 position, inout vec3 normal) {
+  vec4 nearPoint = sceneFromClip * vec4(ndc, 0, 1);
+  vec3 eye = nearPoint.xyz / nearPoint.w;
+  vec3 delta = position - eye;
+  float distanceToSurface = length(delta);
+  if (!(distanceToSurface > 0.1))
+    return;
+  vec3 direction = delta / distanceToSurface;
+  rayQueryEXT primary;
+  rayQueryInitializeEXT(primary, world, gl_RayFlagsOpaqueEXT, 255u,
+    eye, 0.01, direction, distanceToSurface + 64.0);
+  while (rayQueryProceedEXT(primary)) {}
+  if (rayQueryGetIntersectionTypeEXT(primary, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+    return;
+  float distanceToSource = rayQueryGetIntersectionTEXT(primary, true);
+  if (abs(distanceToSource - distanceToSurface) > 64.0)
+    return;
+  uint triangle = rayQueryGetIntersectionPrimitiveIndexEXT(primary, true) * 3u;
+  vec3 geometric = cross(vertex(triangle + 1u) - vertex(triangle),
+    vertex(triangle + 2u) - vertex(triangle));
+  if (!(length(geometric) > 0.00001))
+    return;
+  geometric = normalize(geometric);
+  if (dot(geometric, direction) > 0.0)
+    geometric = -geometric;
+  // Match the raster-facing surface before changing the shadow origin.
+  if (dot(geometric, normal) < 0.85)
+    return;
+  position = eye + direction * distanceToSource;
+  normal = geometric;
+}
+void main() {
+  if (gl_LocalInvocationIndex == 0)
+    tileMask = 0u;
+  if (gl_LocalInvocationIndex == 0)
+    dynamicHits = 0u;
+  barrier();
+  uvec2 pixel = gl_GlobalInvocationID.xy;
+  if (pixel.x < width && pixel.y < height) {
+    uint index = pixel.y * width + pixel.x;
+    uint count = width * height;
+    float depth = uintBitsToFloat(words[index]);
+    vec4 normal = unpackUnorm4x8(words[count + index]);
+    if (depth < 0.99999 && normal.w > 0.5) {
+      vec2 uv = (vec2(pixel) + 0.5) / vec2(width, height);
+      vec4 point = sceneFromClip * vec4(uv * vec2(2, -2) + vec2(-1, 1), depth, 1);
+      vec3 position = point.xyz / point.w;
+      vec3 n = normalize(normal.xyz * 2.0 - 1.0);
+      sourceSurface(uv * vec2(2, -2) + vec2(-1, 1), position, n);
+      vec3 sun = normalize(vec3(-0.38, 0.55, 0.74));
+      rayQueryEXT ray;
+      rayQueryInitializeEXT(ray, world, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        255u, position + n * 1.5, 0.1, sun, 12000.0);
+      while (rayQueryProceedEXT(ray)) {}
+      if (rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        atomicOr(tileMask, 1u << gl_LocalInvocationIndex);
+        if (rayQueryGetIntersectionPrimitiveIndexEXT(ray, true) >= staticTriangles)
+          atomicAdd(dynamicHits, 1u);
+      }
+    }
+  }
+  barrier();
+  if (gl_LocalInvocationIndex == 0) {
+    uint tile = gl_WorkGroupID.y * ((width + 7u) / 8u) + gl_WorkGroupID.x;
+    words[5u * width * height + tile] = tileMask;
+    atomicAdd(words[6u * width * height - 1u], dynamicHits);
+  }
+}

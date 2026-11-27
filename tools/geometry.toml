@@ -1,0 +1,16 @@
+[geometry]
+# Uniform subdivision level, an integer from 1 to 16.
+# Reserved for general subdivision. Lara's optional refinement is separate.
+subdivisions = 4
+
+# Refine supported Lara meshes to eight times their current triangle count.
+# Restart the game after changing this setting.
+lara_mesh_8x = false
+
+[world]
+# Vulkan tessellation for supported opaque static geometry. Restart to apply.
+enabled = false
+# Edge segments per triangle, 1 to 6. At 1 the original draw is used.
+level = 4
+# Procedural geometric relief, 0 to 100. At 0, tessellate without displacement.
+relief = 35

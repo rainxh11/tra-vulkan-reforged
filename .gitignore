@@ -1,0 +1,13 @@
+/build/
+/dist/
+/inputs/
+__pycache__/
+*.pyc
+*.exe
+*.dll
+*.pdb
+*.obj
+*.zip
+*.trazst
+*.TRASave
+*.TRAProfile

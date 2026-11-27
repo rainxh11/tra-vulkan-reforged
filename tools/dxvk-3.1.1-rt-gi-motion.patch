@@ -1,0 +1,97 @@
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -223,7 +223,7 @@
+     std::array<Rc<DxvkImageView>, 2> m_traAoViews;
+     std::array<VkPipeline, 12> m_traAoPipelines = {};
+     Rc<TraRadeon> m_traRadeon;
+-    bool m_traRadeonUnavailable = false, m_traRadeonReported = false, m_traGiShown = false;
++    bool m_traRadeonUnavailable = false, m_traRadeonReported = false, m_traGiShown = false, m_traGiMotionShown = false;
+     const DxvkPipelineLayout* m_traAoLayout = nullptr;
+ 
+     Rc<DxvkImageView> performTraAo(const Rc<DxvkCommandList>& ctx, const Rc<DxvkImageView>& source,
+--- a/src/dxvk/dxvk_tra_ao.cpp
++++ b/src/dxvk/dxvk_tra_ao.cpp
+@@ -57,8 +57,14 @@
+       m_traRadeon = nullptr;
+     }
+     const bool usePath = useRadeon && pathTrace;
+-    auto fidelityFxGi = usePath ? m_traRadeon->fidelityFxGi(rayFrame.sceneFromClip) : Rc<DxvkBuffer>();
+-    params.pathPass = fidelityFxGi ? 1u : 0u;
++    auto fidelityFxGi = usePath ? m_traRadeon->fidelityFxGi() : Rc<DxvkBuffer>();
++    const bool reprojectGi = fidelityFxGi && m_traRadeon->reprojectingGi(rayFrame.sceneFromClip);
++    params.pathPass = fidelityFxGi ? (reprojectGi ? 2u : 1u) : 0u;
++    if (reprojectGi && !m_traGiMotionShown) {
++      Logger::info(str::format("TRA GI: reprojecting FidelityFX lighting across camera motion at ",
++        full.width, "x", full.height));
++      m_traGiMotionShown = true;
++    }
+     if (fidelityFxGi && !m_traGiShown) {
+       Logger::info(str::format("TRA GI: compositing FidelityFX diffuse and specular lighting at ",
+         full.width, "x", full.height));
+--- a/src/dxvk/shaders/dxvk_tra_ao.frag
++++ b/src/dxvk/shaders/dxvk_tra_ao.frag
+@@ -50,6 +50,38 @@
+ 
+ vec3 readGi(uint offset) {
+   return vec3(unpackHalf2x16(giWords[offset]), unpackHalf2x16(giWords[offset + 1u]).x);
++}
++
++vec4 giClipColumn(uint offset) {
++  return uintBitsToFloat(uvec4(giWords[offset], giWords[offset + 1u],
++    giWords[offset + 2u], giWords[offset + 3u]));
++}
++
++bool giSourcePixel(ivec2 pixel, float depth, uint count, out uint index) {
++  index = uint(pixel.y * size.x + pixel.x);
++  if (useFidelityFxGi == 1u)
++    return (giWords[5u * count + index] >> 24u) == 255u;
++
++  const uint offset = 6u * count;
++  mat4 oldClip = mat4(giClipColumn(offset), giClipColumn(offset + 4u),
++    giClipColumn(offset + 8u), giClipColumn(offset + 12u));
++  vec4 clip = oldClip * vec4(rtPosition(pixel, depth), 1.0);
++  if (!(clip.w > 0.0 && clip.z >= 0.0 && clip.z < clip.w))
++    return false;
++  vec3 ndc = clip.xyz / clip.w;
++  vec2 uv = ndc.xy * vec2(0.5, -0.5) + 0.5;
++  if (!all(greaterThanEqual(uv, vec2(0.0))) || !all(lessThan(uv, vec2(1.0))))
++    return false;
++
++  ivec2 source = ivec2(uv * vec2(size));
++  index = uint(source.y * size.x + source.x);
++  float historyDepth = uintBitsToFloat(giWords[4u * count + index]);
++  vec4 historyNormal = unpackUnorm4x8(giWords[5u * count + index]);
++  if (historyNormal.w < 1.0 || !(abs(historyDepth - ndc.z) < max(0.000002, (1.0 - ndc.z) * 0.01)))
++    return false;
++
++  RtSurface surface;
++  return rtSurface(pixel, depth, surface) && dot(surface.normal, historyNormal.xyz * 2.0 - 1.0) > 0.85;
+ }
+ 
+ bool sampleDelta(ivec2 pixel, vec3 origin, out vec3 delta) {
+@@ -251,16 +283,18 @@
+       vec3 result = albedo * pathRadiance / weights;
+       if (useFidelityFxGi != 0u) {
+         const uint count = uint(size.x * size.y);
+-        uint pixelIndex = uint(pixel.y * size.x + pixel.x);
+-        vec3 diffuse = readGi(2u * pixelIndex);
+-        vec3 specular = readGi(2u * (pixelIndex + count));
++        uint pixelIndex;
+         ivec2 cell = pixel / rayStep;
+         int gridWidth = (size.x + rayStep - 1) / rayStep;
+         TraPathState hit = pathSamples[cell.y * gridWidth + cell.x];
+-        if (hit.world.w > 0.0 && !any(isnan(diffuse)) && !any(isinf(diffuse)) &&
+-            !any(isnan(specular)) && !any(isinf(specular))) {
+-          vec3 sunlight = vec3(1.15, 1.08, 0.94) * hit.radiance.w;
+-          result = albedo * (sunlight + max(diffuse, vec3(0))) + max(specular, vec3(0)) * 0.04;
++        if (hit.world.w > 0.0 && giSourcePixel(pixel, depth, count, pixelIndex)) {
++          vec3 diffuse = readGi(2u * pixelIndex);
++          vec3 specular = readGi(2u * (pixelIndex + count));
++          if (!any(isnan(diffuse)) && !any(isinf(diffuse)) &&
++              !any(isnan(specular)) && !any(isinf(specular))) {
++            vec3 sunlight = vec3(1.15, 1.08, 0.94) * hit.radiance.w;
++            result = albedo * (sunlight + max(diffuse, vec3(0))) + max(specular, vec3(0)) * 0.04;
++          }
+         }
+       }
+       color.rgb = linearColor ? result : sqrt(max(result, vec3(0.0)));

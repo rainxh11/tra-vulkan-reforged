@@ -1,0 +1,44 @@
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1061,6 +1061,10 @@
+     };
+     TraRtScene m_traRtScene;
+     TraRtFrame m_traRtFrame;
++    std::vector<std::array<float, 4>> m_traDynamicClip;
++    std::vector<uint32_t> m_traDynamicIndices;
++    void CaptureTraDynamic(const void* vertices, uint32_t count, const uint16_t* indices, uint32_t indexCount);
++    void FinishTraDynamic();
+     void AuditTraRtMaterial(uintptr_t caller);
+     bool UseTraRtAlbedo();
+     bool m_traRtAlbedo = false, m_traRtAlbedoReported = false;
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3135,6 +3135,8 @@
+         if (vertexData && indexData) {
+           const auto* source = reinterpret_cast<const tra::character::Vertex*>(vertexData + stream.offset);
+           const auto* faces = indexData + StartIndex;
++          if (traGameplay && !m_state.renderStates[D3DRS_ALPHABLENDENABLE])
++            CaptureTraDynamic(source, NumVertices, faces, indexCount);
+           const auto first = faces[0];
+           if (first < NumVertices && tra::character::tagged(source[first].u) &&
+               tra::character::tagged(source[first].v)) {
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -868,6 +868,7 @@
+ 
+   void D3D9SwapChainEx::PresentImage(UINT SyncInterval) {
+     m_parent->FinishTraRtFrame();
++    m_parent->FinishTraDynamic();
+     m_parent->EndFrame(m_latencyTracker);
+     m_parent->Flush();
+ 
+--- a/src/dxvk/dxvk_tra_ao.cpp
++++ b/src/dxvk/dxvk_tra_ao.cpp
+@@ -32,6 +32,7 @@
+       try {
+         if (!m_traRadeon || !m_traRadeon->matches(rayFrame.mesh, grid, pathTrace))
+           m_traRadeon = new TraRadeon(m_device, rayFrame.mesh, grid, {full.width, full.height}, pathTrace, rayFrame.sceneFromClip);
++        m_traRadeon->setDynamic(rayFrame.dynamic);
+         useRadeon = m_traRadeon->dispatch(ctx, depth, source, params);
+         if (!useRadeon) {
+           m_traRadeonUnavailable = true;

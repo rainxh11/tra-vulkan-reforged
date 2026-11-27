@@ -1,0 +1,30 @@
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1042,8 +1042,14 @@
+     struct TraRtScene {
+       Rc<DxvkBuffer> hierarchy;
+       Rc<TraRtMesh> mesh;
+-      uint64_t anchorFingerprint = 0;
+-      uint32_t anchorIndexCount = 0;
++      struct Anchor {
++        Matrix4 meshFromScene;
++        bool ambiguous = false;
++      };
++      std::unordered_map<uint64_t, Anchor> anchors;
++      uint64_t anchorFingerprint = 0, candidateFingerprint = 0;
++      Matrix4 candidateCamera;
++      bool alternateAnchorReported = false;
+       uint32_t missedFrames = 0;
+       Matrix4 sceneFromClip, clipFromScene;
+       D3DVIEWPORT9 viewport = {};
+--- a/src/dxvk/dxvk_tra_ao.cpp
++++ b/src/dxvk/dxvk_tra_ao.cpp
+@@ -53,7 +53,7 @@
+       }
+       if (!useRadeon)
+         params.rayStep = 4;
+-    } else if (!useRays) {
++    } else if (!useRays && !pathTrace) {
+       m_traRadeon = nullptr;
+     }
+     const bool usePath = useRadeon && pathTrace;

@@ -1,0 +1,99 @@
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -11,6 +11,7 @@
+   'shaders/dxvk_present_frag_ms.frag',
+   'shaders/dxvk_present_frag_ms_blit.frag',
+   'shaders/dxvk_present_vert.vert',
++  'shaders/dxvk_tra_smaa.frag',
+ 
+   'hud/shaders/hud_chunk_frag_background.frag',
+   'hud/shaders/hud_chunk_frag_visualize.frag',
+@@ -81,6 +82,7 @@
+   'dxvk_staging.cpp',
+   'dxvk_stats.cpp',
+   'dxvk_swapchain_blitter.cpp',
++  'dxvk_tra_smaa.cpp',
+   'dxvk_unbound.cpp',
+   'dxvk_util.cpp',
+ 
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -115,7 +115,8 @@
+     DxvkSwapchainBlitter(
+       const Rc<DxvkDevice>& device,
+       const Rc<hud::Hud>&   hud,
+-            bool            sdrToHdr = false);
++            bool            sdrToHdr = false,
++            bool            smaa = false);
+     ~DxvkSwapchainBlitter();
+ 
+     /**
+@@ -215,6 +216,15 @@
+     Rc<DxvkDevice>      m_device;
+     Rc<hud::Hud>        m_hud;
+     bool                m_sdrToHdr;
++    bool                m_smaa;
++    Rc<DxvkImageView>   m_smaaArea;
++    Rc<DxvkImageView>   m_smaaSearch;
++    std::array<Rc<DxvkImageView>, 3> m_smaaViews;
++    std::array<VkPipeline, 4> m_smaaPipelines = {};
++    const DxvkPipelineLayout* m_smaaLayout = nullptr;
++
++    Rc<DxvkImageView> createSmaaView(VkExtent3D extent, VkFormat format, VkColorSpaceKHR space, bool lookup);
++    Rc<DxvkImageView> performSmaa(const Rc<DxvkCommandList>& ctx, const Rc<DxvkImageView>& source, VkRect2D rect);
+ 
+     dxvk::mutex         m_mutex;
+     Rc<DxvkBuffer>      m_gammaBuffer;
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -13,8 +13,9 @@
+   DxvkSwapchainBlitter::DxvkSwapchainBlitter(
+     const Rc<DxvkDevice>& device,
+     const Rc<hud::Hud>&   hud,
+-          bool            sdrToHdr)
+-  : m_device(device), m_hud(hud), m_sdrToHdr(sdrToHdr),
++          bool            sdrToHdr,
++          bool            smaa)
++  : m_device(device), m_hud(hud), m_sdrToHdr(sdrToHdr), m_smaa(smaa),
+     m_blitLayout(createBlitPipelineLayout()),
+     m_cursorLayout(createCursorPipelineLayout()) {
+     this->createSampler();
+@@ -29,6 +30,9 @@
+ 
+     for (const auto& p : m_cursorPipelines)
+       vk->vkDestroyPipeline(vk->device(), p.second, nullptr);
++
++    for (auto pipeline : m_smaaPipelines)
++      vk->vkDestroyPipeline(vk->device(), pipeline, nullptr);
+   }
+ 
+ 
+@@ -73,6 +77,8 @@
+       renderHudImage(ctx, dstView->mipLevelExtent(0));
+     else
+       destroyHudImage();
++
++    auto scene = m_smaa ? performSmaa(ctx, srcView, srcRect) : srcView;
+ 
+     VkImageLayout renderLayout = dstView->getLayout();
+ 
+@@ -115,7 +121,7 @@
+     ctx->cmdBeginRendering(DxvkCmdBuffer::ExecBuffer, &renderInfo);
+ 
+     performDraw(ctx, dstView, dstRect,
+-      srcView, srcRect, composite);
++      scene, srcRect, composite);
+ 
+     if (!composite) {
+       if (m_hud)
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -1135,7 +1135,7 @@
+     }
+ 
+     m_blitter = new DxvkSwapchainBlitter(m_device, std::move(hud),
+-      m_parent->GetOptions()->experimentalSdrToHdr);
++      m_parent->GetOptions()->experimentalSdrToHdr, env::getEnvVar("TRA_SMAA") == "1");
+   }
+ 
+ 

@@ -1,0 +1,19 @@
+LIBRARY d3d9
+EXPORTS
+    Direct3DCreate9On12=d3d9_dxvk.Direct3DCreate9On12 @20
+    Direct3DCreate9On12Ex=d3d9_dxvk.Direct3DCreate9On12Ex @21
+    Direct3DShaderValidatorCreate9=d3d9_dxvk.Direct3DShaderValidatorCreate9 @24
+    PSGPError=d3d9_dxvk.PSGPError @25
+    PSGPSampleTexture=d3d9_dxvk.PSGPSampleTexture @26
+    D3DPERF_BeginEvent=d3d9_dxvk.D3DPERF_BeginEvent @27
+    D3DPERF_EndEvent=d3d9_dxvk.D3DPERF_EndEvent @28
+    D3DPERF_GetStatus=d3d9_dxvk.D3DPERF_GetStatus @29
+    D3DPERF_QueryRepeatFrame=d3d9_dxvk.D3DPERF_QueryRepeatFrame @30
+    D3DPERF_SetMarker=d3d9_dxvk.D3DPERF_SetMarker @31
+    D3DPERF_SetOptions=d3d9_dxvk.D3DPERF_SetOptions @32
+    D3DPERF_SetRegion=d3d9_dxvk.D3DPERF_SetRegion @33
+    DebugSetLevel=d3d9_dxvk.DebugSetLevel @34
+    DebugSetMute=d3d9_dxvk.DebugSetMute @35
+    Direct3D9EnableMaximizedWindowedModeShim=d3d9_dxvk.Direct3D9EnableMaximizedWindowedModeShim @36
+    Direct3DCreate9=_TraCreate9@4 @37
+    Direct3DCreate9Ex=_TraCreate9Ex@8 @38

@@ -1,0 +1,4 @@
+LIBRARY tra_pad
+EXPORTS
+    XInputGetState=_TraGetState@8
+    XInputSetState=_TraSetState@8

@@ -1,0 +1,4 @@
+*.h linguist-generated
+
+# Preserve vendored snapshot bytes.
+* -text

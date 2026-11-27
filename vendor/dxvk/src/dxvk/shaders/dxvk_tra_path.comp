@@ -1,0 +1,195 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D sceneColor;
+layout(set = 0, binding = 1) uniform texture2D depthImage;
+layout(push_constant) uniform Parameters {
+  vec4 projection;
+  vec2 viewportDepth;
+  ivec2 size;
+  mat4 sceneFromClip;
+  int rayStep;
+  int rayDiagnostic;
+  uint passIndex;
+  uint frameIndex;
+  uint linearColor;
+};
+
+float readDepth(ivec2 pixel) {
+  return texelFetch(depthImage, clamp(pixel, ivec2(0), size - 1), 0).r;
+}
+
+#include "tra_rt_surface.glsl"
+#include "tra_rt_path_data.glsl"
+
+struct Hit {
+  vec2 uv;
+  uint instance;
+  uint primitive;
+};
+
+layout(set = 0, binding = 2, std430) buffer Rays { RtRay rays[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Hits { Hit hits[]; };
+layout(set = 0, binding = 4, std430) readonly buffer Vertices { float vertices[]; };
+layout(set = 0, binding = 5, std430) readonly buffer Indices { uint indices[]; };
+layout(set = 0, binding = 6, std430) buffer Paths { TraPathState paths[]; };
+
+layout(set = 0, binding = 7, std430) readonly buffer GameLights {
+  vec4 glSunDir;
+  vec4 glSunColor;
+  vec4 glAmbient;
+  vec4 glCounts;
+  vec4 glData[28];
+};
+
+const RtRay inactiveRay = RtRay(vec4(0, 0, 0, 1), vec4(0, 0, 1, 0));
+const vec3 bakedSunRadiance = vec3(1.15, 1.08, 0.94);
+
+vec3 pathSunDir() {
+  return glSunColor.w > 0.5 ? normalize(glSunDir.xyz) : rtSun;
+}
+
+vec3 pathSunRadiance() {
+  return glSunColor.w > 0.5 ? max(glSunColor.rgb, vec3(0.001)) : bakedSunRadiance;
+}
+const uint bounceCount = 3u;
+
+vec3 vertex(uint index) {
+  uint offset = 3u * index;
+  return vec3(vertices[offset], vertices[offset + 1u], vertices[offset + 2u]);
+}
+
+bool intersected(Hit hit) {
+  return hit.instance != 0xffffffffu && hit.primitive < indices.length() / 3;
+}
+
+bool surfaceAtHit(Hit hit, vec3 direction, out vec3 point, out vec3 normal) {
+  if (!intersected(hit))
+    return false;
+  uint i = hit.primitive * 3u;
+  vec3 a = vertex(indices[i]);
+  vec3 ab = vertex(indices[i + 1u]) - a;
+  vec3 ac = vertex(indices[i + 2u]) - a;
+  point = a + ab * hit.uv.x + ac * hit.uv.y;
+  normal = cross(ab, ac);
+  float magnitude = length(normal);
+  if (!(magnitude > 0.000001))
+    return false;
+  normal = normal / magnitude * (dot(normal, direction) < 0.0 ? 1.0 : -1.0);
+  return true;
+}
+
+vec3 surfaceAlbedo(vec3 point, mat4 clipFromScene, float tolerance) {
+  vec4 clip = clipFromScene * vec4(point, 1.0);
+  if (clip.w > 0.0) {
+    vec2 uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
+    if (all(greaterThanEqual(uv, vec2(0))) && all(lessThan(uv, vec2(1)))) {
+      ivec2 pixel = ivec2(uv * vec2(size));
+      float d = readDepth(pixel);
+      if (d < 0.99999 && distance(rtPosition(pixel, d), point) <= tolerance) {
+        vec3 texel = clamp(texelFetch(sceneColor, pixel, 0).rgb, 0.0, 0.9);
+        return linearColor != 0u ? texel : texel * texel;
+      }
+    }
+  }
+  // Captured triangles outside the current material view are still occluders.
+  return vec3(0.32);
+}
+
+uint randomBits(uint seed) {
+  seed ^= seed >> 16u;
+  seed *= 0x7feb352du;
+  seed ^= seed >> 15u;
+  seed *= 0x846ca68bu;
+  return seed ^ (seed >> 16u);
+}
+
+vec3 hemisphere(vec3 normal, uint seed) {
+  float u = float(randomBits(seed) >> 8u) / 16777216.0;
+  float phi = float(randomBits(seed ^ 0x2c9277b5u) >> 8u) * (6.2831853 / 16777216.0);
+  vec3 tangent = normalize(cross(abs(normal.z) < 0.9 ? vec3(0, 0, 1) : vec3(0, 1, 0), normal));
+  return normal * sqrt(1.0 - u) + sqrt(u) *
+    (cos(phi) * tangent + sin(phi) * cross(normal, tangent));
+}
+
+void emitBounce(int base, vec3 point, vec3 normal, float bias, uint seed, inout TraPathState state) {
+  vec4 origin = vec4(point + normal * bias, bias);
+  vec3 sunDir = pathSunDir();
+  vec3 sunRadiance = pathSunRadiance();
+  rays[base + 1] = RtRay(origin, vec4(hemisphere(normal, seed), 12000.0));
+  float sun = max(dot(normal, sunDir), 0.0);
+  rays[base + 2] = sun > 0.0 ? RtRay(origin, vec4(sunDir, 12000.0)) : inactiveRay;
+  state.direct = vec4(state.throughput.rgb * sunRadiance * sun, 0.0);
+}
+
+void main() {
+  ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+  ivec2 grid = (size + rayStep - 1) / rayStep;
+  if (any(greaterThanEqual(cell, grid)))
+    return;
+  int id = cell.y * grid.x + cell.x;
+  int base = id * 3;
+  uint seed = uint(id) * 0x9e3779b9u ^ frameIndex * 0xb5297a4du ^ passIndex * 0x68e31da4u;
+
+  if (passIndex == 0u) {
+    TraPathState init = TraPathState(vec4(0), vec4(0), vec4(0), vec4(0), vec4(0));
+    rays[base] = inactiveRay;
+    rays[base + 1] = inactiveRay;
+    rays[base + 2] = inactiveRay;
+    ivec2 pixel = min(cell * rayStep + rayStep / 2, size - 1);
+    RtSurface surface;
+    if (rtSurface(pixel, readDepth(pixel), surface)) {
+      init.world = vec4(surface.world, max(surface.pixelSize * 2.5, 5.0));
+      init.normal = vec4(surface.normal, 0.0);
+      init.throughput = vec4(1);
+      vec3 nearPoint = rtPosition(pixel, viewportDepth.x);
+      vec3 toSurface = surface.world - nearPoint;
+      float cameraDistance = length(toSurface);
+      if (cameraDistance > 0.01)
+        rays[base] = RtRay(vec4(nearPoint, 0), vec4(toSurface / cameraDistance, cameraDistance + init.world.w));
+      emitBounce(base, surface.world, surface.normal, surface.bias, seed, init);
+    }
+    paths[id] = init;
+    return;
+  }
+
+  TraPathState state = paths[id];
+  if (passIndex == 1u) {
+    vec3 primary, normal;
+    if (state.world.w <= 0.0 || !surfaceAtHit(hits[base], rays[base].directionMax.xyz, primary, normal) ||
+        distance(primary, state.world.xyz) > state.world.w) {
+      state.world.w = 0.0;
+      state.throughput.w = 0.0;
+    }
+  }
+  if (state.throughput.w > 0.0) {
+    vec3 incoming = vec3(0.0);
+    vec3 sunRadiance = pathSunRadiance();
+    if (!intersected(hits[base + 2]))
+      incoming += state.direct.rgb;
+    if (passIndex == 1u)
+      state.radiance.w = incoming.r / sunRadiance.r;
+    vec3 direction = rays[base + 1].directionMax.xyz;
+    vec3 point, normal;
+    if (!surfaceAtHit(hits[base + 1], direction, point, normal)) {
+      vec3 sky = mix(vec3(0.14, 0.16, 0.20), vec3(0.35, 0.42, 0.55), clamp(direction.z, 0.0, 1.0));
+      incoming += state.throughput.rgb * sky;
+      state.throughput.w = 0.0;
+    } else if (passIndex < bounceCount) {
+      state.throughput.rgb *= surfaceAlbedo(point, inverse(sceneFromClip), 4.0 * state.world.w);
+      emitBounce(base, point, normal, 1.0, seed, state);
+    }
+    state.radiance.rgb += incoming;
+    if (passIndex > 1u)
+      state.normal.w += dot(incoming, vec3(0.2126, 0.7152, 0.0722));
+  }
+  if (state.throughput.w == 0.0 && passIndex < bounceCount) {
+    rays[base + 1] = inactiveRay;
+    rays[base + 2] = inactiveRay;
+  }
+  if (passIndex == 1u)
+    rays[base] = inactiveRay;
+  paths[id] = state;
+}
