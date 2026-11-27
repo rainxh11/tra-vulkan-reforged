@@ -1,7 +1,7 @@
 # Vendored dependencies and provenance
 
 The repository contains source snapshots, not nested Git repositories. Upstream
-license files are preserved in each tree; the release notices are in `licenses/`.
+license files are preserved in each tree; the release notices are in `license/`.
 
 | Dependency | Snapshot / source |
 | --- | --- |

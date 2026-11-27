@@ -51,9 +51,14 @@ DXVK, and Radeon Rays to x64 for `tra-gi-worker.exe`. It produces these in `dist
 - `tra_io.dll`, `tra_port.dll`, `tra_pad.dll`
 - `d3d9.dll` (proxy), `d3d9_dxvk.dll` (modified renderer)
 - `radeonrays.dll`, `SDL3.dll`
-- `Vulkan-Reforged-1.2-Binaries.zip` and its SHA-256 file
+- `license/` with third-party license notices
+- `user_data/` with clean `tweaks.toml`, `geometry.toml`, and `dxvk.conf`
+- README, version, changelog, installation notes, and descriptions
+- `Vulkan-Reforged-1.2-Binaries.zip` containing all these files, plus its SHA-256 file
 
-Extract the Nexus Data Only ZIP first, then extract the binaries ZIP over it.
+The Nexus Data Only ZIP contains only `bigfile.trazst`. Extract it first, then
+extract the binaries ZIP over it. Preserve existing customized configuration
+files under `user_data` when updating; the packaged configs are clean defaults.
 Run `setup_launcher.exe` to configure Display Settings / Advanced, then `tra.exe`.
 Building does not regenerate the texture/audio archive; that archive comes from
 Nexus. The offline asset tools are provided separately for development.

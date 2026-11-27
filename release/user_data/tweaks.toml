@@ -1,0 +1,91 @@
+# TRA per-build settings. The game reads this file at startup.
+# Edit values and restart the game. Unknown keys are ignored.
+# All sections and keys are optional; the documented defaults apply
+# when a key is missing.
+
+[screens]
+# Skip the copyright notice screen.
+# Possible values: true (show, default) or false (shortened timer, assets
+# still load in the background).
+show_copyright = false
+# Skip the loading screen.
+# Possible values: true (show, default) or false (hide; the asset loader
+# and its waits keep running).
+show_loading = false
+
+[display]
+# Fullscreen presentation mode. Restart after changing it.
+# Possible values: true (borderless fullscreen on the current desktop mode,
+# default) or false (exclusive fullscreen).
+borderless_fullscreen = true
+
+[graphics]
+# SMAA Ultra post-processing with a single-sample game backbuffer.
+# Possible values: true or false (default). Also forced on automatically
+# when the game's saved options request MSAA together with shadows, or when
+# any ambient occlusion mode below is active. Enabling it disables in-game
+# MSAA. Restart after changing it.
+smaa = false
+
+# Ambient occlusion mode. Restart after changing it.
+# Possible values: "cacao" (default), "assao", "gtao", "native", or "off".
+# Any active mode enables SMAA Ultra and disables MSAA. If a frame lacks
+# compatible scene depth, SMAA still runs.
+ambient_occlusion = "cacao"
+
+[raytracing]
+# Master switch for Vulkan ray tracing. Restart after changing it.
+# Possible values: true (capture the static world and trace it, default)
+# or false (no scene capture; the game renders exactly as without the
+# ray tracing build).
+enabled = true
+
+# Full path-traced lighting in the normal game view. Restart after changing it.
+# Possible values: true (default; 3-bounce Radeon Rays path tracing plus the
+# FidelityFX GI worker) or false (plain raster game view with the ambient
+# occlusion selected above).
+pathtracing = true
+
+# Path tracing ray grid density as a percentage of the render resolution.
+# Possible values: 1 to 100 (default 25, which is a 640x360 grid at 1440p).
+# Higher values shrink silhouette stair-steps but cost rays and memory;
+# grids the GPU cannot hold fall back to native traversal for the session.
+# Restart after changing it. Applies to path tracing only.
+grid_resolution_percent = 25
+
+# Ray intersection backend used once a scene is captured.
+# Possible values: "radeon" (Radeon Rays 4.1 bridge with the Vulkan
+# worker, default) or "native" (built-in traversal used for the
+# ambient-visibility pass and as the fallback when Radeon Rays is
+# unavailable).
+backend = "radeon"
+
+# Diagnostic overlay drawn instead of the normal view. Restart after changing it.
+# Possible values: "off" (normal view, default), "lighting" (one-bounce preview
+# with a test sun and an approximate first bounce), "ao" (ray-traced ambient
+# occlusion only), "albedo" (unlit static-world albedo used to verify scene
+# capture). "pathtrace" is accepted as a legacy value but no longer switches
+# anything on its own; path tracing is controlled by pathtracing above.
+# An empty or missing value behaves like "off".
+debug_view = "off"
+
+# Temporal/spatial filtering of the Radeon Rays path tracer output,
+# including its camera-reprojected history.
+# Possible values: true (denoise on, default) or false (raw paths;
+# FidelityFX GI keeps its own built-in denoising either way).
+denoise = true
+
+# Indirect lighting from the x64 Vulkan FidelityFX worker (diffuse and
+# specular) composited over the path-traced result in pathtrace mode.
+# Possible values: true (default; falls back to in-renderer path tracing
+# when tra-gi-worker.exe is unavailable) or false (in-renderer only).
+fidelityfx_gi = true
+
+[testing]
+# Skip every overwrite confirmation (occupied save slots, typed save
+# names, and loading over the autosave) and hide autosave.TRASave from
+# the game's existence checks so test launches never block on a Yes/No
+# dialog. Real file writes still go through. Restart after changing it.
+# Possible values: true (unattended testing) or false (ask, default).
+# Keep false for normal play.
+auto_overwrite_saves = false

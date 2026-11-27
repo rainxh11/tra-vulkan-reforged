@@ -1,0 +1,12 @@
+Version 1.2
+- Expanded the native manual-save catalog and capacity checks to 100 slots per profile.
+- Fixed Yes/No overwrite callbacks for the expanded save-manager layout.
+- Verified cancellation preserves files, confirmation proceeds, and new saves reload.
+- Fixed -SAVEGAME/-PROFILE parsing for quoted original save/profile paths with spaces.
+- Original PC save/profile data and native format/version validation are preserved.
+- Current experimental Vulkan path tracing, water reflections, and GI worker.
+- Clay setup UI with Display Settings and Advanced configuration controls.
+- setup_launcher.exe starts tra.exe -setup with normal user permissions.
+- Refreshed Markdown/RTF descriptions with library links and credits.
+- Includes refined meshes, 4x texture archive, Opus-backed audio, and Bink no-ops.
+- Clean configuration defaults; personal saves, profiles, caches and logs excluded.
