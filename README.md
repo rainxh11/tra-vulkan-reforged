@@ -2,7 +2,7 @@
 
 Source repository for the portable native components and modified Vulkan renderer.
 
-- [Nexus Mods — Data Only archive](https://www.nexusmods.com/games/tombraideranniversary/mods/154)
+- [Nexus Mods — Data Only archive](https://www.nexusmods.com/tombraideranniversary/mods/154)
 - [Google Drive mirror — data and binaries](https://drive.google.com/drive/u/0/folders/1827STpR9Hb6oOsHymnQJcbq3Exr3N-uo)
 - [Download prebuilt EXEs and DLLs](https://github.com/rainxh11/tra-vulkan-reforged/releases/latest)
 - [Build it yourself](BUILDING.md)
