@@ -35,3 +35,10 @@ stored in this repository. The original PC save/profile formats remain supported
 `build/`, `dist/`, and `inputs/` are local-only and ignored by Git. Development
 and historical patch tools are retained under `tools/`; `build.cmd` is the supported
 portable build entry point, rather than the earlier workspace-specific helper CMDs.
+
+## License
+
+Original project code and documentation use the [MIT License](LICENSE.md).
+[Licensing scope](LICENSING.md) explains the third-party and game/artwork
+boundaries. Dependencies retain their upstream licenses; see
+[DEPENDENCIES.md](DEPENDENCIES.md) and the notices under `license/`.

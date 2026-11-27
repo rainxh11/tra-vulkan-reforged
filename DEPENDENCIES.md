@@ -23,3 +23,6 @@ To rebuild the precompiled FidelityFX SDK dependency libraries themselves, use t
 upstream SDK 1.1.4 source/build guide and its Vulkan backend/effect targets. The
 provided runtime build links the included SDK libraries and does not rebuild
 those four third-party static libraries. All game-specific worker sources are here.
+
+The project MIT license applies to original project contributions, not to the
+upstream dependencies. See [LICENSING.md](LICENSING.md) for the licensing scope.
